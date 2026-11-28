@@ -3,6 +3,7 @@ use std::future::Future;
 use std::os::windows::process::CommandExt;
 use std::pin::Pin;
 use std::process::Command;
+use std::sync::OnceLock;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -875,8 +876,33 @@ where
     }
 }
 
+static SHARED_HANDLE: OnceLock<tokio::runtime::Handle> = OnceLock::new();
+static FALLBACK_RT: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
+
+pub fn install_runtime(handle: tokio::runtime::Handle) {
+    let _ = SHARED_HANDLE.set(handle);
+}
+
+fn shared_handle() -> SourceResult<tokio::runtime::Handle> {
+    if let Some(handle) = SHARED_HANDLE.get() {
+        return Ok(handle.clone());
+    }
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        return Ok(handle);
+    }
+    match FALLBACK_RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())
+    }) {
+        Ok(rt) => Ok(rt.handle().clone()),
+        Err(message) => Err(SourceError::Transport(message.clone())),
+    }
+}
+
 pub struct HttpClient {
-    rt: tokio::runtime::Runtime,
+    rt: tokio::runtime::Handle,
     ua: String,
     retries: u32,
     default_timeout: u64,
@@ -924,10 +950,7 @@ impl HttpClient {
         default_timeout: u64,
         resolved: Resolved,
     ) -> SourceResult<Self> {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| SourceError::Transport(e.to_string()))?;
+        let rt = shared_handle()?;
         Ok(HttpClient {
             rt,
             ua,

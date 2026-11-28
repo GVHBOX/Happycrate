@@ -379,6 +379,9 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            crate::net::install_runtime(tauri::async_runtime::block_on(async {
+                tokio::runtime::Handle::current()
+            }));
             let window = app.get_webview_window("main").ok_or("找不到主窗口")?;
             if let Ok(hwnd) = window.hwnd() {
                 crate::single::register_main_window(hwnd.0 as usize);

@@ -488,10 +488,7 @@ impl Api {
     }
 
     pub fn reset_http(&self) {
-        let mut guard = self.http.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(previous) = guard.take() {
-            std::thread::spawn(move || drop(previous));
-        }
+        self.http.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
 
     pub fn http(&self) -> Option<std::sync::Arc<crate::net::HttpClient>> {

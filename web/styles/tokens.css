@@ -50,7 +50,6 @@
   --prog-done-fill:rgba(var(--brand-rgb),.55);
   --prog-run-a:rgba(var(--brand-rgb),.85);
   --prog-run-b:rgba(var(--brand-dark-rgb),.85);
-  --prog-light:rgba(78,93,184,.08);
   --prog-slot:var(--track-off);
   --prog-gap:var(--line);
   --prog-h:12px;
@@ -196,7 +195,6 @@
 body{
   --prog-on:var(--brand);
   --prog-on-stripe:var(--brand-stripe);
-  --prog-light:var(--brand-light);
   --prog-line:var(--brand-deep);
   --prog-done-fill:rgba(var(--brand-rgb),.55);
   --prog-run-a:rgba(var(--brand-rgb),.85);
@@ -212,7 +210,6 @@ body.dark{
   --brand-dark-rgb:76,86,155;
   --prog-on:#8B96FB;
   --prog-on-stripe:#747FEA;
-  --prog-light:rgba(106,120,206,.14);
   --brand-hover:#7986D8;
   --brand-active:#8895E2;
   --brand-soft:rgba(106,120,206,.20);

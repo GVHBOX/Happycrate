@@ -117,10 +117,6 @@
       return invoke("probe_cancel");
     },
 
-    setAutoOrder: function(on){
-      return invoke("set_auto_order", {on: !!on});
-    },
-
     sourceIssues: function(){
       return invoke("source_issues").then(function(res){
         return res || [];
@@ -191,10 +187,6 @@
 
     openRepo: function(){
       return invoke("open_repo");
-    },
-
-    reloadQueryRoles: function(){
-      return invoke("reload_query_roles");
     },
 
     setWindowTone: function(color){

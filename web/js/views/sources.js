@@ -104,7 +104,7 @@
     });
   }
 
-  var root = null, rowsEl = null, autoOrder = true;
+  var root = null, rowsEl = null;
 
   window.__onJavdbSession = function(signedIn){
     var source = store.byKey("javdb");
@@ -112,11 +112,6 @@
     source.signedIn = signedIn;
     if (root && root.isConnected) renderRows();
   };
-
-  function paintAuto(){
-    var b = root && root.querySelector("#btnAuto");
-    if (b) b.classList.toggle("on", autoOrder);
-  }
 
   function reload(){
     api.listSources().then(function(list){
@@ -179,7 +174,6 @@
         '<div class="bar">' +
           '<div class="group">' +
             '<button class="btn btn-ghost" id="btnProbe"><span class="i-bolt">' + ICON.bolt + '</span><span class="i-load">' + ICON.load + '</span><span id="btnProbeLbl">测速</span></button>' +
-            '<button class="btn btn-ghost" id="btnAuto">自动排序</button>' +
           '</div>' +
           '<div class="spacer"></div>' +
           '<div class="search"><svg width="14" height="14" viewBox="-1 -1 16 16" fill="none">' +
@@ -197,11 +191,6 @@
 
     mountEl.appendChild(root);
     rowsEl = root.querySelector("#rows");
-
-    api.appInfo().then(function(info){
-      autoOrder = info.autoOrder !== false;
-      paintAuto();
-    }).catch(function(){});
 
     api.selftest().then(function(r){
       if (!r.ok && r.missing && r.missing.length){
@@ -221,12 +210,6 @@
         }
       }).catch(function(){});
     }
-
-    root.querySelector("#btnAuto").onclick = function(){
-      autoOrder = !autoOrder;
-      paintAuto();
-      onSaveResult(api.setAutoOrder(autoOrder));
-    };
 
     function paintProbeBtn(){
       var btn = root.querySelector("#btnProbe");
@@ -323,8 +306,6 @@
         var to = Math.max(0, Math.min(next.length, dropTo));
         next.splice(to, 0, item);
         store.set({sources: next});
-        autoOrder = false;
-        paintAuto();
         onSaveResult(api.reorderSources(next.map(function(s){ return s.key; })));
       }
     });

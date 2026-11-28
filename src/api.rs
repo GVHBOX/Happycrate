@@ -465,7 +465,6 @@ pub struct Api {
     pub settings: Settings,
     pub last_write_error: String,
     pub search_token: i64,
-    pub migration: crate::migrate::Report,
     probe_seen: crate::probe::Seen,
     http: std::sync::Mutex<Option<std::sync::Arc<crate::net::HttpClient>>>,
     push: Option<std::sync::Arc<crate::search::Sink>>,
@@ -478,7 +477,6 @@ impl Api {
             settings: Settings::new(settings_path),
             last_write_error: String::new(),
             search_token: 0,
-            migration: crate::migrate::Report::default(),
             probe_seen: std::sync::Arc::new(std::sync::Mutex::new(BTreeMap::new())),
             http: std::sync::Mutex::new(None),
             push: None,
@@ -729,15 +727,6 @@ impl Api {
     pub fn boot(mut self) -> Self {
         self.config.load();
         self.settings.load();
-        self.migration = crate::migrate::run(&mut self.settings, &mut self.config);
-        if !self.migration.error.is_empty() {
-            let reason = self.migration.error.clone();
-            self.note_write(reason);
-        }
-        if self.migration.sources > 0 {
-            let reason = self.config.save();
-            self.note_write(reason);
-        }
         crate::log::info(
             crate::log::API,
             &format!(
@@ -958,14 +947,6 @@ impl Api {
         );
         out.insert("mode".to_string(), Value::from(label));
         out.insert("logFile".to_string(), Value::from(log_file_string()));
-        out.insert(
-            "migratedFrom".to_string(),
-            Value::from(if self.migration.done {
-                self.migration.source.clone()
-            } else {
-                String::new()
-            }),
-        );
         out.insert("proxy".to_string(), Value::from(proxy_desc(&self.settings)));
         out.insert(
             "autoOrder".to_string(),

@@ -341,7 +341,7 @@ fn parity_tables_non_empty() {
         }
         count += 1;
     }
-    assert_eq!(count, 14, "对照表数量应为 14，实际 {count}");
+    assert_eq!(count, 13, "对照表数量应为 13，实际 {count}");
 }
 
 #[test]

@@ -10,7 +10,6 @@ static WRITE_LOCK: Mutex<()> = Mutex::new(());
 pub const API: &str = "happycrate.app.api";
 pub const SOURCES: &str = "happycrate.app.sources";
 pub const CONFIG: &str = "happycrate.app.config";
-pub const MIGRATE: &str = "happycrate.app.migrate";
 pub const SHELL: &str = "happycrate.app.shell";
 pub const SINGLE: &str = "happycrate.app.single";
 

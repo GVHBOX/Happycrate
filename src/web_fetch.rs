@@ -33,7 +33,6 @@ fn display_label(key: &str) -> &str {
     match key {
         "bt4g" => "BT4G",
         "btdig" => "BTDigg",
-        "probe" => "探针",
         other => other,
     }
 }
@@ -49,8 +48,6 @@ const DEFAULT_TIMEOUT_SECS: u64 = 30;
 pub const CHALLENGE_TIMEOUT: Duration = Duration::from_secs(120);
 const BATCH_GROUP: usize = 10;
 const BATCH_ITEM_TIMEOUT_MS: u64 = 8000;
-const PROBE_ENV: &str = "HAPPYCRATE_WEBFETCH_PROBE";
-const PROBE_URL_ENV: &str = "HAPPYCRATE_WEBFETCH_PROBE_URL";
 
 const FLOAT_W: f64 = 460.0;
 const FLOAT_H: f64 = 300.0;
@@ -1447,10 +1444,6 @@ impl Driver for JavdbDriver {
     }
 }
 
-pub fn probe_enabled() -> bool {
-    matches!(std::env::var(PROBE_ENV), Ok(value) if value == "1")
-}
-
 static CHANNELS: OnceLock<HashMap<&'static str, Arc<WebFetch>>> = OnceLock::new();
 
 pub fn init(app: &AppHandle) {
@@ -1528,45 +1521,4 @@ pub fn shutdown() {
             fetch.close();
         }
     }
-}
-
-pub fn start_probe(app: &AppHandle) {
-    let url = std::env::var(PROBE_URL_ENV).unwrap_or_else(|_| "https://example.com".to_string());
-    let app = app.clone();
-    thread::spawn(move || {
-        let fetch = WebFetch::start(WindowDriver::new(app, "probe".to_string()));
-        let started = Instant::now();
-        let outcome = fetch.fetch(Req::get(&url).timeout(30));
-        let dir = crate::paths::data_dir();
-        let record = match &outcome {
-            Ok(html) => serde_json::json!({
-                "ok": true,
-                "url": url,
-                "ms": started.elapsed().as_millis(),
-                "len": html.len(),
-                "head": html.chars().take(200).collect::<String>(),
-            }),
-            Err(error) => serde_json::json!({
-                "ok": false,
-                "url": url,
-                "ms": started.elapsed().as_millis(),
-                "error": error.search_text(),
-            }),
-        };
-        let _ = std::fs::write(
-            dir.join("web_fetch_probe.json"),
-            serde_json::to_string_pretty(&record).unwrap_or_default(),
-        );
-        if let Ok(html) = &outcome {
-            let _ = std::fs::write(dir.join("web_fetch_probe_raw.html"), html);
-        }
-        let state_text = if outcome.is_ok() { "成功" } else { "失败" };
-        crate::log::warning(
-            crate::log::SHELL,
-            &format!(
-                "取数通道探针：{state_text}，用时 {} ms",
-                started.elapsed().as_millis()
-            ),
-        );
-    });
 }

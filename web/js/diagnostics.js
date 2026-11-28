@@ -70,7 +70,6 @@
     lines.push("  模式  " + (info.mode || "?"));
     lines.push("  数据  " + (info.dataDir || "?"));
     lines.push("  日志  " + (info.logFile || "?"));
-    if (info.migratedFrom) lines.push("  迁移  " + info.migratedFrom);
     lines.push("  内核  " + navigator.userAgent);
 
     lines.push("");

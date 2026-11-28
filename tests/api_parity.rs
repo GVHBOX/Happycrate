@@ -167,7 +167,6 @@ fn parity_app_info() {
             "{name}: version"
         );
         assert_eq!(info["mode"], row["mode"], "{name}: mode");
-        assert_eq!(info["migratedFrom"], row["migratedFrom"], "{name}: migratedFrom");
         assert_eq!(info["autoOrder"], row["autoOrder"], "{name}: autoOrder");
         assert_eq!(
             info["dataDir"].as_str().unwrap(),

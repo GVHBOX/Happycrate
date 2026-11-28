@@ -426,9 +426,6 @@ pub fn run() {
                 (theme, brand)
             }));
             crate::web_fetch::init(app.handle());
-            if crate::web_fetch::probe_enabled() {
-                crate::web_fetch::start_probe(app.handle());
-            }
             Ok(())
         })
         .build(tauri::generate_context!());

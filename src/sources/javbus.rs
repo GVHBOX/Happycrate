@@ -5,7 +5,7 @@ use crate::model::{Item, SourceError, SourceResult};
 use crate::sources::{base_of, default_base, gather_pages, merge_details, Fetch, Req};
 use crate::util::{
     cell_text, find_ci, find_hash40, find_tag_end, findall_bounded, make_item, num_from_f64,
-    parse_size_text, quote_plus, ts_from_cn_ymd,
+    parse_size_text, quote_plus, starts_ci, ts_from_cn_ymd,
 };
 
 pub const MAX_MOVIES: usize = 90;
@@ -16,12 +16,6 @@ const RETRY_PAUSE_MS: u64 = 9000;
 const MAX_ROUNDS: usize = 3;
 const WAVE: usize = 20;
 const TOTAL_BUDGET_SECS: u64 = 30;
-
-fn starts_ci(chars: &[char], needle: &str, at: usize) -> bool {
-    let needle: Vec<char> = needle.chars().collect();
-    chars.len() >= at + needle.len()
-        && find_ci(&chars[at..at + needle.len()], &needle, 0) == Some(0)
-}
 
 fn tag_has_btn_class(tag: &[char]) -> bool {
     let marker: Vec<char> = "class=\"".chars().collect();

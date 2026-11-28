@@ -5,7 +5,7 @@ use crate::sources::{
     base_of, collect_pages, default_base, first_failure, gather_pages, Fetch, Req,
 };
 use crate::util::{
-    find_ci, find_tag_end, make_item, num_from_f64, parse_size_text, quote, to_int,
+    find_ci, find_tag_end, make_item, num_from_f64, parse_size_text, quote, starts_ci, to_int,
     ts_from_cn_dash, unescape,
 };
 
@@ -13,12 +13,6 @@ pub const PAGES: i64 = 10;
 pub const PAGE_SIZE: i64 = 20;
 pub const MAX_HITS: usize = 400;
 const RETRY_PAUSE_MS: u64 = 2000;
-
-fn starts_ci(chars: &[char], needle: &str, at: usize) -> bool {
-    let needle: Vec<char> = needle.chars().collect();
-    chars.len() >= at + needle.len()
-        && find_ci(&chars[at..at + needle.len()], &needle, 0) == Some(0)
-}
 
 fn label_value(block: &str, label: &str, attrs: bool) -> Option<String> {
     let chars: Vec<char> = block.chars().collect();

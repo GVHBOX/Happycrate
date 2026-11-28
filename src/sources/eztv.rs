@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde_json::Value;
 
+use crate::config::truthy;
 use crate::model::{Item, SourceError, SourceResult};
 use crate::sources::{base_of, default_base, first_failure, gather_pages, Fetch};
 use crate::util::{is_hash40, make_item, num_from_i64, parse_size, text_of, to_int};
@@ -9,17 +10,6 @@ use crate::util::{is_hash40, make_item, num_from_i64, parse_size, text_of, to_in
 pub const PAGE_SIZE: usize = 100;
 pub const PAGES: i64 = 15;
 pub const MAX_HITS: usize = 400;
-
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().map(|f| f != 0.0).unwrap_or(false),
-        Value::String(s) => !s.is_empty(),
-        Value::Array(a) => !a.is_empty(),
-        Value::Object(o) => !o.is_empty(),
-    }
-}
 
 fn first_truthy<'a>(a: &'a Value, b: &'a Value) -> &'a Value {
     if truthy(a) {

@@ -423,6 +423,42 @@ pub fn find_ci(hay: &[char], needle: &[char], from: usize) -> Option<usize> {
     None
 }
 
+pub fn starts_ci(chars: &[char], needle: &str, at: usize) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let mut i = at;
+    for b in needle.chars() {
+        match chars.get(i) {
+            Some(a) if a.eq_ignore_ascii_case(&b) => i += 1,
+            _ => return false,
+        }
+    }
+    true
+}
+
+pub fn find_year(chars: &[char]) -> Option<String> {
+    for i in 0..chars.len() {
+        if i + 4 > chars.len() {
+            break;
+        }
+        if i > 0 && is_nd_digit(chars[i - 1]) {
+            continue;
+        }
+        if !((chars[i] == '1' && chars[i + 1] == '9') || (chars[i] == '2' && chars[i + 1] == '0')) {
+            continue;
+        }
+        if !is_nd_digit(chars[i + 2]) || !is_nd_digit(chars[i + 3]) {
+            continue;
+        }
+        if i + 4 < chars.len() && is_nd_digit(chars[i + 4]) {
+            continue;
+        }
+        return Some(chars[i..i + 4].iter().collect());
+    }
+    None
+}
+
 pub fn find_tag_end(chars: &[char], from: usize) -> Option<usize> {
     let mut i = from;
     while i < chars.len() {

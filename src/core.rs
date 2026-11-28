@@ -2,9 +2,8 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value};
 
-use crate::config::py_str;
-
-use crate::util::{is_nd_digit, is_py_space};
+use crate::config::{py_int, py_str, truthy};
+use crate::util::{find_ci, find_year, is_nd_digit, is_py_space};
 
 const MAX_ALT_TITLES: usize = 8;
 
@@ -22,22 +21,6 @@ const MARKERS_P3: [&str; 12] = [
 const MARKERS_P6: [&str; 9] = [
     "atmos", "truehd", "dts", "ddp", "aac", "flac", "5.1", "7.1", "dolby",
 ];
-
-fn find_ci(text: &[char], needle: &[char], from: usize) -> Option<usize> {
-    if needle.is_empty() || text.len() < needle.len() {
-        return None;
-    }
-    for i in from..=text.len() - needle.len() {
-        if text[i..i + needle.len()]
-            .iter()
-            .zip(needle)
-            .all(|(a, b)| a.eq_ignore_ascii_case(b))
-        {
-            return Some(i);
-        }
-    }
-    None
-}
 
 fn has_marker(chars: &[char], markers: &[&str]) -> bool {
     markers.iter().any(|m| {
@@ -100,29 +83,6 @@ fn has_episode(chars: &[char]) -> bool {
                 return true;
             }
         }
-    }
-    false
-}
-
-fn has_year(chars: &[char]) -> bool {
-    for i in 0..chars.len() {
-        if i + 4 > chars.len() {
-            break;
-        }
-        if i > 0 && is_nd_digit(chars[i - 1]) {
-            continue;
-        }
-        let two: String = chars[i..i + 2].iter().collect();
-        if two != "19" && two != "20" {
-            continue;
-        }
-        if !is_nd_digit(chars[i + 2]) || !is_nd_digit(chars[i + 3]) {
-            continue;
-        }
-        if i + 4 < chars.len() && is_nd_digit(chars[i + 4]) {
-            continue;
-        }
-        return true;
     }
     false
 }
@@ -242,7 +202,7 @@ pub fn structure_score(title: &str) -> i64 {
     if has_episode(&chars) {
         score += 1;
     }
-    if has_year(&chars) {
+    if find_year(&chars).is_some() {
         score += 1;
     }
     if has_marker(&chars, &MARKERS_P6) {
@@ -251,29 +211,10 @@ pub fn structure_score(title: &str) -> i64 {
     score
 }
 
-fn as_int(value: &Value) -> Option<i64> {
-    match value {
-        Value::Null => None,
-        Value::Bool(b) => Some(i64::from(*b)),
-        Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
-        Value::String(s) => {
-            if s.is_empty() {
-                return None;
-            }
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                return None;
-            }
-            trimmed.parse::<i64>().ok()
-        }
-        _ => None,
-    }
-}
-
 fn numeric(values: &[&Value], positive_only: bool) -> Vec<i64> {
     values
         .iter()
-        .filter_map(|v| as_int(v))
+        .filter_map(|v| py_int(v))
         .filter(|n| !positive_only || *n > 0)
         .collect()
 }
@@ -344,17 +285,6 @@ fn source_list(item: &Map<String, Value>) -> Vec<Value> {
 const HANDLED_KEYS: [&str; 7] = [
     "sources", "altTitles", "seeders", "leechers", "size", "added", "title",
 ];
-
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().map(|f| f != 0.0).unwrap_or(false),
-        Value::String(s) => !s.is_empty(),
-        Value::Array(a) => !a.is_empty(),
-        Value::Object(o) => !o.is_empty(),
-    }
-}
 
 fn richness(item: &Map<String, Value>) -> i64 {
     let mut score = 0i64;

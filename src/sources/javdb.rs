@@ -3,19 +3,13 @@ use std::collections::HashSet;
 use crate::model::{Item, SourceError, SourceResult};
 use crate::sources::{base_of, default_base, gather_pages, merge_details, Fetch, Req};
 use crate::util::{
-    cell_text, find_ci, find_hash40, parse_size_text, quote_plus, strip_tags, ts_from_cn_ymd,
-    unescape,
+    cell_text, find_ci, find_hash40, parse_size_text, quote_plus, starts_ci, strip_tags,
+    ts_from_cn_ymd, unescape,
 };
 
 pub const DETAILS: usize = 12;
 pub const MAX_HITS: usize = 300;
 pub const LOGIN_TEXT: &str = crate::outcome::LOGIN_TEXT;
-
-fn starts_ci(chars: &[char], needle: &str, at: usize) -> bool {
-    let needle: Vec<char> = needle.chars().collect();
-    chars.len() >= at + needle.len()
-        && find_ci(&chars[at..at + needle.len()], &needle, 0) == Some(0)
-}
 
 fn item_match(chars: &[char], at: usize) -> Option<usize> {
     if !starts_ci(chars, "<div class=\"item", at) {

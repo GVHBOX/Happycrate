@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::paths;
-use crate::util::{is_nd_digit, is_py_space};
+use crate::util::{find_year, is_nd_digit, is_py_space};
 
 pub const FILENAME: &str = "query_roles.json";
 
@@ -364,30 +364,6 @@ pub fn season_of(token: &str) -> Option<(i64, i64)> {
     None
 }
 
-fn year_in(token: &str) -> Option<String> {
-    let chars: Vec<char> = token.chars().collect();
-    for i in 0..chars.len() {
-        if i + 4 > chars.len() {
-            break;
-        }
-        if i > 0 && is_nd_digit(chars[i - 1]) {
-            continue;
-        }
-        let two: String = chars[i..i + 2].iter().collect();
-        if two != "19" && two != "20" {
-            continue;
-        }
-        if !is_nd_digit(chars[i + 2]) || !is_nd_digit(chars[i + 3]) {
-            continue;
-        }
-        if i + 4 < chars.len() && is_nd_digit(chars[i + 4]) {
-            continue;
-        }
-        return Some(chars[i..i + 4].iter().collect());
-    }
-    None
-}
-
 pub fn parse_with(query: &str, table: &Roles) -> Value {
     let text = normalize(query);
 
@@ -423,9 +399,9 @@ pub fn parse_with(query: &str, table: &Roles) -> Value {
             continue;
         }
 
-        let token_chars = token.chars().count();
-        if let Some(found) = year_in(token) {
-            if token_chars <= 4 {
+        let token_chars: Vec<char> = token.chars().collect();
+        if token_chars.len() <= 4 {
+            if let Some(found) = find_year(&token_chars) {
                 let mut entry = Map::new();
                 entry.insert("role".to_string(), Value::from("YEAR"));
                 entry.insert("text".to_string(), Value::from(token.clone()));

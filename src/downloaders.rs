@@ -176,121 +176,95 @@ fn bare_exe(command: &str) -> Option<String> {
     None
 }
 
-pub fn find_exe() -> Option<String> {
-    for candidate in EXE_CANDIDATES {
+fn find_by_spec(
+    local_rel: Option<&str>,
+    local_first: bool,
+    candidates: &[&str],
+    proto_keys: &[&str],
+    name_hints: &[&str],
+) -> Option<String> {
+    let local_path = local_rel.and_then(|rel| {
+        std::env::var("LOCALAPPDATA")
+            .ok()
+            .map(|local| format!(r"{local}\{rel}"))
+    });
+    if local_first {
+        if let Some(p) = &local_path {
+            if std::path::Path::new(p).is_file() {
+                return Some(p.clone());
+            }
+        }
+    }
+    for candidate in candidates {
         if std::path::Path::new(candidate).is_file() {
-            return Some(candidate.to_string());
+            return Some((*candidate).to_string());
+        }
+    }
+    if !local_first {
+        if let Some(p) = &local_path {
+            if std::path::Path::new(p).is_file() {
+                return Some(p.clone());
+            }
         }
     }
     if std::env::consts::OS != "windows" {
         return None;
     }
-    for key in PROTOCOL_KEYS {
+    for key in proto_keys {
         let Some(command) = reg_default(key) else {
             continue;
         };
-        let found = quoted_exe(&command).or_else(|| bare_exe(&command));
-        if let Some(path) = found {
-            if std::path::Path::new(&path).is_file() {
-                let name = path
-                    .rsplit(['\\', '/'])
-                    .next()
-                    .unwrap_or("")
-                    .to_lowercase();
-                if name.contains("thunder") {
-                    return Some(path);
-                }
-            }
+        let Some(path) = quoted_exe(&command).or_else(|| bare_exe(&command)) else {
+            continue;
+        };
+        if !std::path::Path::new(&path).is_file() {
+            continue;
+        }
+        let name = path
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or("")
+            .to_lowercase();
+        if name_hints.iter().any(|hint| name.contains(hint)) {
+            return Some(path);
         }
     }
     None
+}
+
+pub fn find_exe() -> Option<String> {
+    find_by_spec(None, false, &EXE_CANDIDATES, &PROTOCOL_KEYS, &["thunder"])
 }
 
 pub fn find_exe_115() -> Option<String> {
-    if let Ok(local) = std::env::var("LOCALAPPDATA") {
-        let p = format!(r"{local}\Programs\115Life\Life115.exe");
-        if std::path::Path::new(&p).is_file() {
-            return Some(p);
-        }
-    }
-    let candidates = [
-        r"C:\Program Files\115Life\Life115.exe",
-        r"C:\Program Files (x86)\115Life\Life115.exe",
-        r"C:\Program Files\115\115.exe",
-        r"C:\Program Files (x86)\115\115.exe",
-    ];
-    for candidate in candidates {
-        if std::path::Path::new(candidate).is_file() {
-            return Some(candidate.to_string());
-        }
-    }
-    if std::env::consts::OS != "windows" {
-        return None;
-    }
-    let proto_keys = [
-        r"life115\shell\open\command",
-        r"Life115.Magnet\shell\open\command",
-    ];
-    for key in proto_keys {
-        let Some(command) = reg_default(key) else {
-            continue;
-        };
-        let found = quoted_exe(&command).or_else(|| bare_exe(&command));
-        if let Some(path) = found {
-            if std::path::Path::new(&path).is_file() {
-                let name = path
-                    .rsplit(['\\', '/'])
-                    .next()
-                    .unwrap_or("")
-                    .to_lowercase();
-                if name.contains("115") || name.contains("life") {
-                    return Some(path);
-                }
-            }
-        }
-    }
-    None
+    find_by_spec(
+        Some(r"Programs\115Life\Life115.exe"),
+        true,
+        &[
+            r"C:\Program Files\115Life\Life115.exe",
+            r"C:\Program Files (x86)\115Life\Life115.exe",
+            r"C:\Program Files\115\115.exe",
+            r"C:\Program Files (x86)\115\115.exe",
+        ],
+        &[
+            r"life115\shell\open\command",
+            r"Life115.Magnet\shell\open\command",
+        ],
+        &["115", "life"],
+    )
 }
 
 pub fn find_exe_pikpak() -> Option<String> {
-    let candidates = [
-        r"C:\Program Files\PikPak\PikPak.exe",
-        r"C:\Program Files (x86)\PikPak\PikPak.exe",
-    ];
-    for candidate in candidates {
-        if std::path::Path::new(candidate).is_file() {
-            return Some(candidate.to_string());
-        }
-    }
-    if let Ok(local) = std::env::var("LOCALAPPDATA") {
-        let p = format!(r"{local}\Programs\PikPak\PikPak.exe");
-        if std::path::Path::new(&p).is_file() {
-            return Some(p);
-        }
-    }
-    if std::env::consts::OS != "windows" {
-        return None;
-    }
-    let proto_keys = [r"pikpakapp\shell\open\command"];
-    for key in proto_keys {
-        let Some(command) = reg_default(key) else {
-            continue;
-        };
-        let found = quoted_exe(&command).or_else(|| bare_exe(&command));
-        if let Some(path) = found {
-            if std::path::Path::new(&path).is_file() {
-                let name = path
-                    .rsplit(['\\', '/'])
-                    .next()
-                    .unwrap_or("")
-                    .to_lowercase();
-                if name.contains("pikpak") {
-                    return Some(path);
-                }
-            }
-        }
-    }
-    None
+    find_by_spec(
+        Some(r"Programs\PikPak\PikPak.exe"),
+        false,
+        &[
+            r"C:\Program Files\PikPak\PikPak.exe",
+            r"C:\Program Files (x86)\PikPak\PikPak.exe",
+        ],
+        &[r"pikpakapp\shell\open\command"],
+        &["pikpak"],
+    )
 }
 
 pub struct DownloaderInfo {
@@ -367,43 +341,23 @@ pub fn pick_default(preferred: &str, refresh: bool) -> Option<DownloaderInfo> {
     available_downloaders(refresh).into_iter().next()
 }
 
-pub fn protocol_deliver(magnets: &[String], timeout: i64) -> DeliveryResult {
-    let Some(exe) = find_exe() else {
-        return DeliveryResult::new(0, magnets.len(), vec!["未找到迅雷主程序".to_string()], "protocol", None);
-    };
+fn deliver_with_exe(
+    exe: &str,
+    magnets: &[String],
+    timeout: i64,
+    extra_arg: Option<&str>,
+    app_name: &str,
+) -> DeliveryResult {
     let mut added = 0usize;
     let mut errors: Vec<String> = Vec::new();
     let gaps = plan_gaps(magnets.len(), timeout);
     for (index, magnet) in magnets.iter().enumerate() {
-        match Command::new(&exe)
-            .arg(magnet)
-            .arg(PROTOCOL_FLAG)
-            .spawn()
-        {
-            Ok(_) => {
-                added += 1;
-                if let Some(gap) = gaps.get(index) {
-                    std::thread::sleep(Duration::from_secs_f64(*gap));
-                }
-            }
-            Err(error) => errors.push(format!("{error}")),
+        let mut cmd = Command::new(exe);
+        cmd.arg(magnet);
+        if let Some(arg) = extra_arg {
+            cmd.arg(arg);
         }
-    }
-    if added > 0 {
-        return DeliveryResult::new(added, magnets.len(), errors, "protocol", None);
-    }
-    if errors.is_empty() {
-        errors.push("迅雷主程序启动失败".to_string());
-    }
-    DeliveryResult::new(0, magnets.len(), errors, "protocol", None)
-}
-
-fn protocol_deliver_simple(exe: &str, magnets: &[String], timeout: i64, app_name: &str) -> DeliveryResult {
-    let mut added = 0usize;
-    let mut errors: Vec<String> = Vec::new();
-    let gaps = plan_gaps(magnets.len(), timeout);
-    for (index, magnet) in magnets.iter().enumerate() {
-        match Command::new(exe).arg(magnet).spawn() {
+        match cmd.spawn() {
             Ok(_) => {
                 added += 1;
                 if let Some(gap) = gaps.get(index) {
@@ -420,6 +374,60 @@ fn protocol_deliver_simple(exe: &str, magnets: &[String], timeout: i64, app_name
         errors.push(format!("{app_name}主程序启动失败"));
     }
     DeliveryResult::new(0, magnets.len(), errors, "protocol", None)
+}
+
+pub fn protocol_deliver(magnets: &[String], timeout: i64) -> DeliveryResult {
+    let Some(exe) = find_exe() else {
+        return DeliveryResult::new(
+            0,
+            magnets.len(),
+            vec!["未找到迅雷主程序".to_string()],
+            "protocol",
+            None,
+        );
+    };
+    deliver_with_exe(&exe, magnets, timeout, Some(PROTOCOL_FLAG), "迅雷")
+}
+
+fn deliver_single(key: &str, items: &[String], timeout: i64) -> DeliveryResult {
+    let (label, result) = match key {
+        "115" => (
+            "115",
+            find_exe_115().map(|exe| deliver_with_exe(&exe, items, timeout, None, "115")),
+        ),
+        "pikpak" => (
+            "PikPak",
+            find_exe_pikpak().map(|exe| deliver_with_exe(&exe, items, timeout, None, "PikPak")),
+        ),
+        _ => (
+            "迅雷",
+            cached_available("thunder", false).then(|| protocol_deliver(items, timeout)),
+        ),
+    };
+    let Some(result) = result else {
+        return DeliveryResult::new(
+            0,
+            items.len(),
+            vec![format!("{label} 未找到或不可用")],
+            "",
+            None,
+        );
+    };
+    if result.ok {
+        return result;
+    }
+    let reason = result
+        .errors
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "未知原因".to_string());
+    DeliveryResult::new(
+        0,
+        items.len(),
+        vec![format!("协议拉起：{reason}")],
+        "",
+        None,
+    )
 }
 
 pub fn add_target(key: &str, magnets: &[String], timeout: i64) -> DeliveryResult {
@@ -451,69 +459,5 @@ pub fn add_target(key: &str, magnets: &[String], timeout: i64) -> DeliveryResult
         }
         return DeliveryResult::new(0, items.len(), all_errors, "protocol", None);
     }
-    match key {
-        "115" => {
-            let Some(exe) = find_exe_115() else {
-                return DeliveryResult::new(
-                    0,
-                    items.len(),
-                    vec!["115 未找到或不可用".to_string()],
-                    "",
-                    None,
-                );
-            };
-            let result = protocol_deliver_simple(&exe, &items, timeout, "115");
-            if result.ok {
-                return result;
-            }
-            let reason = result
-                .errors
-                .first()
-                .cloned()
-                .unwrap_or_else(|| "未知原因".to_string());
-            DeliveryResult::new(0, items.len(), vec![format!("协议拉起：{reason}")], "", None)
-        }
-        "pikpak" => {
-            let Some(exe) = find_exe_pikpak() else {
-                return DeliveryResult::new(
-                    0,
-                    items.len(),
-                    vec!["PikPak 未找到或不可用".to_string()],
-                    "",
-                    None,
-                );
-            };
-            let result = protocol_deliver_simple(&exe, &items, timeout, "PikPak");
-            if result.ok {
-                return result;
-            }
-            let reason = result
-                .errors
-                .first()
-                .cloned()
-                .unwrap_or_else(|| "未知原因".to_string());
-            DeliveryResult::new(0, items.len(), vec![format!("协议拉起：{reason}")], "", None)
-        }
-        _ => {
-            if !cached_available("thunder", false) {
-                return DeliveryResult::new(
-                    0,
-                    items.len(),
-                    vec!["迅雷 未找到或不可用".to_string()],
-                    "",
-                    None,
-                );
-            }
-            let result = protocol_deliver(&items, timeout);
-            if result.ok {
-                return result;
-            }
-            let reason = result
-                .errors
-                .first()
-                .cloned()
-                .unwrap_or_else(|| "未知原因".to_string());
-            DeliveryResult::new(0, items.len(), vec![format!("协议拉起：{reason}")], "", None)
-        }
-    }
+    deliver_single(key, &items, timeout)
 }

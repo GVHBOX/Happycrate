@@ -36,8 +36,6 @@
       '<path d="M12.3 9.4A5.5 5.5 0 0 1 4.6 1.7 6 6 0 1 0 12.3 9.4Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>'
   };
 
-  var autoFiles = true;
-
   var st = {
     items: [], sel: {}, anchor: "",
     rev: 0,
@@ -69,282 +67,42 @@
   var root, rowsEl, tipEl, ckAllEl, inp, goBtn, headEl, progEl, stripEl, selbarEl;
   var crewRes, rsCount, rsSrcs, rsRailBox, rsRail, drwWrap, drw, dwName, dwVal;
   var crewNet, ntExit, ntSpeed;
-  var dlRaf = 0;
   var speedTimer = 0;
   var railT1 = null;
   var railT2 = null;
-  var marquee = null;
-  var justMarqueed = false;
   var nohashSeq = 0;
   var hashIdx = {};
   var selSig = "";
   var sortStamp = 0;
-  var histDirty = false;
   var SORT_THROTTLE_MS = 500;
-
-  function flushHist(){
-    if (!histDirty) return;
-    histDirty = false;
-    try { localStorage.setItem("hc_source_hist", JSON.stringify(sourceHist)); } catch(e){}
-  }
   var esc = HC.esc;
-  var SOURCE_BASE_TYPICAL = {
-    apibay: 2000, nyaa: 4000, sukebei: 6000, dmhy: 7000, mikan: 10000,
-    bitsearch: 14000, xccl263: 14000, javbus: 16000, javdb: 18000,
-    knaben: 18000, eztv: 20000, tpb: 25000
-  };
-  var sourceHist = {};
-  try {
-    var savedHist = localStorage.getItem("hc_source_hist");
-    if (savedHist) sourceHist = JSON.parse(savedHist) || {};
-  } catch(e){}
-
-  function fmtCount(n){
-    if (n === null || n === undefined) return "—";
-    n = Number(n) || 0;
-    if (n < 1000) return String(n);
-    if (n < 1000000) return (n / 1000).toFixed(1).replace(".0", "") + "k";
-    return (n / 1000000).toFixed(1).replace(".0", "") + "M";
-  }
-
-  function tier(n){
-    if (n === null || n === undefined) return "na";
-    n = Number(n) || 0;
-    return n >= 1000 ? "hi" : (n >= 100 ? "mid" : "lo");
-  }
-
-  function pad(i){
-    return (i + 1 < 10 ? "0" : "") + (i + 1);
-  }
-
-  function normText(s){
-    return String(s || "").normalize("NFKC").toLowerCase()
-      .replace(/[_+,/|]+/g, " ").replace(/\s+/g, " ").trim();
-  }
-
-  function bigramsOf(s){
-    var t = String(s || "").replace(/\s+/g, "");
-    if (t.length < 2) return t ? [t] : [];
-    var out = [], i, g;
-    for (i = 0; i < t.length - 1; i++){
-      g = t.substr(i, 2);
-      if (out.indexOf(g) < 0) out.push(g);
-    }
-    return out;
-  }
-
-  var CJK_RE = /[\u3400-\u9fff\uf900-\ufaff]/;
-
-  function hasWordEdge(text, word){
-    var i = text.indexOf(word);
-    if (i < 0) return false;
-    var before = i > 0 ? text.charAt(i - 1) : " ";
-    var after = text.charAt(i + word.length) || " ";
-    return !/[a-z0-9]/.test(before) && !/[a-z0-9]/.test(after);
-  }
-
-  function formsHit(forms, title, files){
-    for (var i = 0; i < forms.length; i++){
-      var f = forms[i];
-      if (!f) continue;
-      if (hasWordEdge(title, f)) return true;
-      if (files && files.indexOf(f) >= 0) return true;
-    }
-    return false;
-  }
-
-  function tokenHit(tk, title, files){
-    if (!tk) return 0;
-    if (title.indexOf(tk) >= 0) return 1;
-    if (files && files.indexOf(tk) >= 0) return 0.8;
-    if (!CJK_RE.test(tk)) return 0;
-    var grams = bigramsOf(tk);
-    if (!grams.length) return 0;
-    var hit = 0;
-    for (var i = 0; i < grams.length; i++){
-      if (title.indexOf(grams[i]) >= 0) hit++;
-      else if (files && files.indexOf(grams[i]) >= 0) hit += 0.5;
-    }
-    return hit / grams.length;
-  }
-
-  function neutralSeed(){
-    var nums = [], i, s;
-    for (i = 0; i < st.items.length; i++){
-      s = st.items[i].seeders;
-      if (typeof s === "number") nums.push(s);
-    }
-    if (!nums.length) return 0;
-    nums.sort(function(a, b){ return a - b; });
-    return nums[Math.floor(nums.length / 2)];
-  }
-
-  function heatOf(it, neutral){
-    var s = typeof it.seeders === "number" ? it.seeders : neutral;
-    var l = typeof it.leechers === "number" ? it.leechers : 0;
-    return Math.min(Math.log(s + 1) * 6, 40) + Math.min(Math.log(l + 1) * 2, 10);
-  }
-
-  var MOD_WEIGHT = {QUALITY: 0.35, CODEC: 0.25, YEAR: 0.15, SEASON: 0.45};
-  var SOFT_WEIGHT = 0.2;
-
-  function relevance(it, neutral){
-    var title = normText(it.title);
-    var files = normText(fileNames(it));
-    var heat = heatOf(it, neutral);
-    var p = st.parsed;
-
-    if (!p) return heat;
-
-    var rel = 0, i, sum;
-
-    if (p.subject.length){
-      sum = 0;
-      for (i = 0; i < p.subject.length; i++){
-        sum += tokenHit(p.subject[i], title, files);
-      }
-      rel += sum / p.subject.length;
-    }
-
-    for (i = 0; i < p.mods.length; i++){
-      var mod = p.mods[i];
-      if (formsHit(mod.forms || [], title, files)){
-        rel += MOD_WEIGHT[mod.role] || 0.25;
-      }
-    }
-
-    for (i = 0; i < p.soft.length; i++){
-      if (formsHit(p.soft[i].forms || [], title, files)) rel += SOFT_WEIGHT;
-    }
-
-    var relMax = 1 + (p.mods.length ? 1.2 : 0) + p.soft.length * SOFT_WEIGHT;
-    var relPart = relMax ? rel / relMax : 0;
-
-    return !p.subject.length ? 50 * relPart + 50 * (heat / 50)
-                             : 70 * relPart + 30 * (heat / 50);
-  }
-
-  function matchText(it){
-    return normText(it.title) + "\n" + normText(fileNames(it));
-  }
-
-  function contentMiss(it){
-    var p = st.parsed;
-    var text = matchText(it);
-    var groups = 0, miss = 0, i;
-    if (p){
-      for (i = 0; i < p.subject.length; i++){
-        groups++;
-        if (tokenHit(p.subject[i], text, "") < 0.5) miss++;
-      }
-      for (i = 0; i < p.soft.length; i++){
-        groups++;
-        if (!formsHit(p.soft[i].forms || [], text, "")) miss++;
-      }
-    }
-    if (!groups){
-      for (i = 0; i < st.qtokens.length; i++){
-        groups++;
-        if (text.indexOf(normText(st.qtokens[i])) < 0) miss++;
-      }
-    }
-    return groups ? miss : 0;
-  }
-
-  function codeQueryOf(){
-    if (st.qtokens.length !== 1) return null;
-    var m = /^([a-z]{2,12})[-_ ]?([0-9]{2,5})$/.exec(normText(st.qtokens[0]));
-    if (!m) return null;
-    return { letters: m[1], digits: m[2] };
-  }
-
-  function codeTier(it, code){
-    var title = normText(it.title);
-    var files = normText(fileNames(it));
-    var compact = code.letters + code.digits;
-    if (title.replace(/[\s_-]+/g, "").indexOf(compact) >= 0
-        || files.replace(/[\s_-]+/g, "").indexOf(compact) >= 0) return 0;
-    var text = title + "\n" + files;
-    var hasLetters = text.indexOf(code.letters) >= 0;
-    var hasDigits = text.indexOf(code.digits) >= 0;
-    if (hasLetters && hasDigits) return 1;
-    if (hasLetters) return 2;
-    if (hasDigits) return 3;
-    return 4;
-  }
+  var rank = HC.searchRank;
+  var prog = HC.createSearchProgress(st);
+  var mq = HC.createMarquee({
+    st: st,
+    getVisible: visible,
+    syncSelbar: syncSelbar,
+    updateSelUI: updateSelUI
+  });
+  var filesMod = HC.createSearchFiles({
+    st: st,
+    itemByHash: itemByHash,
+    getVisible: visible
+  });
 
   var visCache = { key: null, list: null };
 
-  function computeVisible(){
-    var baseItems = st.items;
-    if (st.filterSource){
-      baseItems = baseItems.filter(function(it){
-        return it.sources && it.sources.indexOf(st.filterSource) >= 0;
-      });
-    }
-    if (!st.field){
-      if ((st.busy && !st.settled) || !st.qtokens.length) return baseItems;
-      var neutral = neutralSeed();
-      var code = codeQueryOf();
-      var scored = baseItems.map(function(it){
-        return {
-          it: it,
-          m: contentMiss(it),
-          r: relevance(it, neutral),
-          t: code ? codeTier(it, code) : -1
-        };
-      });
-      scored.sort(function(a, b){
-        if (a.t !== b.t) return a.t - b.t;
-        return a.m !== b.m ? a.m - b.m : b.r - a.r;
-      });
-      return scored.map(function(s){ return s.it; });
-    }
-    var neutral = neutralSeed();
-    var rows = baseItems.map(function(it){
-      return { it: it, m: contentMiss(it) };
-    });
-    rows.sort(function(a, b){
-      if (st.field !== "added" && a.m !== b.m) return a.m - b.m;
-      var x = typeof a.it[st.field] === "number" ? a.it[st.field] : neutral;
-      var y = typeof b.it[st.field] === "number" ? b.it[st.field] : neutral;
-      return (st.desc ? y - x : x - y) || a.m - b.m;
-    });
-    return rows.map(function(r){ return r.it; });
-  }
-
   function visible(){
-    if (marquee && marquee.active && marquee.visList) return marquee.visList;
+    var mqList = mq.visList();
+    if (mqList) return mqList;
     var key = st.rev + "|" + st.field + "|" + (st.desc ? 1 : 0) +
       "|" + (st.busy ? 1 : 0) + (st.settled ? 1 : 0) + "|" + st.qphrase +
       "|" + (st.filterSource || "") + "|" + st.items.length;
     if (visCache.key !== key){
       visCache.key = key;
-      visCache.list = computeVisible();
+      visCache.list = rank.computeVisible(st);
     }
     return visCache.list;
-  }
-
-  function fileNames(it){
-    return (filesOf(it) || []).map(function(f){ return (f.n || "").toLowerCase(); }).join("\n");
-  }
-
-  function filesOf(it){
-    if (it.files && it.files.length) return it.files;
-    return st.filesCache[it.hash] || [];
-  }
-
-  function fileReveals(it){
-    if (!st.qtokens.length) return false;
-    var files = filesOf(it);
-    if (!files.length) return false;
-    var fns = fileNames(it);
-    var title = (it.title || "").toLowerCase();
-    for (var i = 0; i < st.qtokens.length; i++){
-      var tk = st.qtokens[i];
-      if (fns.indexOf(tk) >= 0 && title.indexOf(tk) < 0) return true;
-    }
-    return false;
   }
 
   function selList(){
@@ -480,45 +238,18 @@
         }).join("");
       }
       paintSrcs();
-      buildProg();
+      prog.build();
       if (st.searched || st.busy){
         renderRows();
         updateSelUI(true);
-        paintStrip();
+        prog.paintStrip();
         paintBadge(true);
         paintCursor();
+        prog.restore();
         if (st.busy){
-          [].slice.call(progEl.querySelectorAll(".pseg")).forEach(function(seg){
-            var ss = st.strip[seg.dataset.key];
-            if (!ss) return;
-            if (ss.state === "err"){
-              seg.className = "pseg err";
-            } else if (ss.state && ss.state !== "pending" && ss.state !== "cancel"){
-              seg.className = "pseg on";
-            } else if (ss.state === "pending" && ss.startedAt){
-              seg.classList.add("running");
-            }
-          });
           goBtn.textContent = "停止";
           goBtn.classList.add("stop");
-          progEl.classList.add("on");
           paintSrcs();
-        } else {
-          [].slice.call(progEl.querySelectorAll(".pseg")).forEach(function(seg){
-            var ss = st.strip[seg.dataset.key];
-            if (!ss) return;
-            if (ss.state === "err"){
-              seg.className = "pseg err";
-            } else if (ss.state && ss.state !== "pending" && ss.state !== "cancel"){
-              seg.className = "pseg on";
-            }
-          });
-          if (st.tEnd){
-            var clk = progEl.parentNode.querySelector(".progclock");
-            if (clk){
-              clk.textContent = ((st.tEnd - st.t0) / 1000).toFixed(1) + "s";
-            }
-          }
         }
       }
     }).catch(function(err){ console.warn("listSources failed", err); });
@@ -568,25 +299,6 @@
     }).join("");
   }
 
-  function reEscape(t){
-    return t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  }
-
-  function hlTitle(raw){
-    var text = String(raw === undefined || raw === null ? "" : raw);
-    var re = st.hlRe;
-    if (!re) return esc(text);
-    re.lastIndex = 0;
-    var out = "", last = 0, m;
-    while ((m = re.exec(text)) !== null){
-      if (!m[0].length){ re.lastIndex += 1; continue; }
-      out += esc(text.slice(last, m.index)) +
-        '<mark class="hl">' + esc(m[0]) + '</mark>';
-      last = m.index + m[0].length;
-    }
-    return last ? out + esc(text.slice(last)) : esc(text);
-  }
-
   var FCHEV = '<svg width="10" height="10" viewBox="-3 -3 16 16"><path d="M2 3.5 L5 6.5 L8 3.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
   function itemByHash(h){
@@ -599,166 +311,6 @@
     return i === undefined ? -1 : i;
   }
 
-  function fpanelInner(it){
-    var files = (it.files && it.files.length) ? it.files : st.filesCache[it.hash];
-    if (files && files.length){
-      return files.map(function(f){
-        return '<div class="fline"><span class="fname">' + hlTitle(f.n) +
-          '</span><span class="fsize">' + esc(f.s || "") + '</span></div>';
-      }).join("");
-    }
-    if (st.filesLoading[it.hash]) return '<div class="fline muted">加载中…</div>';
-    if (st.filesErr[it.hash]) return '<div class="fline muted">' + esc(st.filesErr[it.hash]) + '</div>';
-    return "";
-  }
-
-  function loadFiles(h, cb, quiet){
-    if (st.filesCache[h] || st.filesLoading[h] || st.filesErr[h]){ if (cb) cb(); return; }
-    var it = itemByHash(h);
-    if (!it || !it.fetch || !it.fetch.url){ if (cb) cb(); return; }
-    st.filesLoading[h] = true;
-    if (st.open[h]) renderPanels();
-    HC.api.torrentFiles({url: it.fetch.url}).then(function(res){
-      delete st.filesLoading[h];
-      if (res && res.ok && res.files && res.files.length){
-        st.filesCache[h] = res.files;
-      }
-      else if (!quiet) st.filesErr[h] = (res && res.error) || "获取文件清单失败";
-      if (st.open[h]) renderPanels();
-      if (cb) cb();
-    }, function(){
-      delete st.filesLoading[h];
-      if (!quiet) st.filesErr[h] = "获取文件清单失败";
-      if (st.open[h]) renderPanels();
-      if (cb) cb();
-    });
-  }
-
-  var fetchQ = [], fetchActive = 0;
-
-  function pumpFetch(){
-    if (fetchActive >= 3 || !fetchQ.length) return;
-    var job = fetchQ.shift();
-    if (st.filesCache[job.h] || st.filesLoading[job.h] || st.filesErr[job.h]){
-      pumpFetch();
-      return;
-    }
-    fetchActive++;
-    loadFiles(job.h, function(){
-      if (job.cb) job.cb();
-      setTimeout(function(){
-        fetchActive--;
-        pumpFetch();
-      }, 400);
-    }, true);
-  }
-
-  function queueLoad(h, cb, urgent){
-    var job = {h: h, cb: cb || null};
-    if (urgent) fetchQ.unshift(job);
-    else fetchQ.push(job);
-    pumpFetch();
-  }
-
-  var AUTO_EARLY = 6, AUTO_TOTAL = 18;
-
-  function titleMiss(it){
-    var title = (it.title || "").toLowerCase();
-    var miss = 0;
-    for (var i = 0; i < st.qtokens.length; i++){
-      if (title.indexOf(st.qtokens[i]) < 0) miss++;
-    }
-    return miss;
-  }
-
-  function autoExpand(total, urgent, only){
-    if (!st.qtokens.length) return;
-    if (!autoFiles) return;
-    var pending = [];
-    (only && only.length ? only : visible()).forEach(function(it){
-      var h = it.hash;
-      if (st.userShut[h]) return;
-      if (!titleMiss(it)) return;
-      if (filesOf(it).length){
-        if (fileReveals(it)) st.open[h] = true;
-        return;
-      }
-      if (!it.fetch || !it.fetch.url) return;
-      if (st.filesLoading[h] || st.filesErr[h] || st.autoTried[h]) return;
-      pending.push(it);
-    });
-    pending.sort(function(a, b){ return titleMiss(b) - titleMiss(a); });
-    for (var i = 0; i < pending.length && st.autoBudget < total; i++){
-      (function(it){
-        var h = it.hash;
-        st.autoBudget++;
-        st.autoTried[h] = true;
-        queueLoad(h, function(){
-          if (st.userShut[h] || st.open[h]) return;
-          var cur = itemByHash(h);
-          if (cur && fileReveals(cur)){
-            st.open[h] = true;
-            renderPanels();
-          }
-        }, urgent);
-      })(pending[i]);
-    }
-    renderPanels();
-  }
-
-  function renderPanels(){
-    if (!rowsEl || !rowsEl.isConnected) return;
-    var openKeys = Object.keys(st.open);
-    if (!openKeys.length){
-      [].slice.call(rowsEl.querySelectorAll(".fpanel")).forEach(function(p){ p.remove(); });
-      [].slice.call(rowsEl.querySelectorAll(".srow.open")).forEach(function(row){
-        row.classList.remove("open");
-        var chev = row.querySelector(".fchev.on");
-        if (chev) chev.classList.remove("on");
-      });
-      return;
-    }
-    var keep = {};
-    openKeys.forEach(function(h){
-      var safeH = window.CSS && CSS.escape ? CSS.escape(h) : h;
-      var row = rowsEl.querySelector('.srow[data-hash="' + safeH + '"]');
-      var it = itemByHash(h);
-      var lazy = it && it.fetch && it.fetch.url;
-      var has = it && ((it.files && it.files.length) || lazy);
-      if (!row || !it || !has){
-        delete st.open[h];
-        return;
-      }
-      keep[h] = true;
-      var next = row.nextElementSibling;
-      var p = next && next.classList.contains("fpanel") &&
-        next.dataset.hash === h ? next : null;
-      var html = fpanelInner(it);
-      if (!p){
-        p = document.createElement("div");
-        p.className = "fpanel";
-        p.dataset.hash = h;
-        p.innerHTML = html;
-        row.parentNode.insertBefore(p, row.nextSibling);
-      } else if (p.innerHTML !== html){
-        p.innerHTML = html;
-      }
-      row.classList.add("open");
-      var chev = row.querySelector(".fchev");
-      if (chev) chev.classList.add("on");
-      loadFiles(h, null);
-    });
-    [].slice.call(rowsEl.querySelectorAll(".fpanel")).forEach(function(p){
-      if (!keep[p.dataset.hash]) p.remove();
-    });
-    [].slice.call(rowsEl.querySelectorAll(".srow.open")).forEach(function(row){
-      if (keep[row.dataset.hash]) return;
-      row.classList.remove("open");
-      var chev = row.querySelector(".fchev.on");
-      if (chev) chev.classList.remove("on");
-    });
-  }
-
   function rowHtml(it, i, animate){
     var cls = "srow" + (i % 2 ? " alt" : "") + (st.sel[it.hash] ? " sel" : "") + (i === st.cursor ? " cursor" : "");
     var anim = animate
@@ -767,16 +319,16 @@
     var src = (it.sources || []).map(function(k){
       return st.names[k] || k;
     }).join(" · ");
-    var title = hlTitle(it.title);
+    var title = rank.hlTitle(it.title, st.hlRe);
     var chev = (it.files && it.files.length) || (it.fetch && it.fetch.url)
       ? '<button class="fchev" tabindex="-1" data-hash="' + esc(it.hash) + '" title="文件">' + FCHEV + '</button>'
       : "";
     return '<div class="' + cls + '" id="hc-row-' + i + '" data-hash="' + esc(it.hash) + '"' + anim +
       ' role="row" aria-selected="' + (st.sel[it.hash] ? "true" : "false") + '">' +
-      '<span class="c-idx" role="gridcell">' + pad(i) + '</span>' +
+      '<span class="c-idx" role="gridcell">' + rank.pad(i) + '</span>' +
       '<span class="c-size" role="gridcell">' + esc(it.sizeText) + '</span>' +
       '<span class="c-time" role="gridcell">' + esc(it.addedText) + '</span>' +
-      '<span class="c-seed ' + tier(it.seeders) + '" role="gridcell">' + fmtCount(it.seeders) + '</span>' +
+      '<span class="c-seed ' + rank.tier(it.seeders) + '" role="gridcell">' + rank.fmtCount(it.seeders) + '</span>' +
       '<span class="c-title" role="gridcell" title="' + esc(it.title) + '">' + title + chev + '</span>' +
       '<span class="c-src" role="gridcell" title="' + esc(src) + '">' + esc(src) + '</span></div>';
   }
@@ -814,7 +366,7 @@
       return rowHtml(it, i, false);
     }).join("") + (st.busy && !st.settled ? skelHtml() : "");
     paintCursor();
-    renderPanels();
+    filesMod.renderPanels();
   }
 
   function appendRows(count){
@@ -861,11 +413,8 @@
       }).join("");
       while (box.firstChild) rowsEl.appendChild(box.firstChild);
       rowsEl.setAttribute("aria-rowcount", String(to));
-      renderPanels();
-      if (marquee && marquee.active){
-        marquee.spans = collectSpans(marquee.rect, rowsEl.scrollLeft, rowsEl.scrollTop);
-        paintMarquee();
-      }
+      filesMod.renderPanels();
+      mq.refresh();
     }
   }
 
@@ -873,7 +422,7 @@
     [].slice.call(rowsEl.querySelectorAll(".srow")).forEach(function(row, i){
       row.classList.toggle("alt", i % 2 === 1);
       var idx = row.querySelector(".c-idx");
-      if (idx) idx.textContent = pad(i);
+      if (idx) idx.textContent = rank.pad(i);
     });
   }
 
@@ -892,7 +441,7 @@
     });
     renumber();
     updateSelUI();
-    renderPanels();
+    filesMod.renderPanels();
     paintCursor();
   }
 
@@ -957,125 +506,6 @@
     } else {
       rowsEl.removeAttribute("aria-activedescendant");
     }
-  }
-
-  function stripLabel(ss){
-    if (ss.state === "ok") return "<b>" + esc(ss.count) + "</b> 条" +
-      (ss.fuzzy ? ' · <span class="fuzzy">未使用关键词</span>' : "") +
-      (ss.cached ? " · 缓存" : "");
-    if (ss.state === "empty") return "无结果";
-    if (ss.state === "err") return esc(ss.err || "失败");
-    if (ss.state === "warn"){
-      if (!ss.count) return esc(ss.err || "提示");
-      return "<b>" + esc(ss.count) + "</b> 条" + (ss.err ? " · " + esc(ss.err) : "");
-    }
-    if (ss.state === "cancel") return "已取消";
-    return ss.startedAt ? "进行中" : "排队";
-  }
-
-  function secs(ms){
-    if (!ms || ms < 0) return "";
-    return (ms / 1000).toFixed(1) + "s";
-  }
-
-  function runningLabel(ss){
-    var out = esc(ss.name || "");
-    var used = ss.startedAt ? (performance.now() - ss.startedAt) : 0;
-    var typ = ss.typical || 0;
-    out += ' <span class="ela">' + secs(used) + "</span>";
-    if (typ > 0 && used < typ){
-      out += ' <span class="eta">/ 约 ' + secs(typ) + "</span>";
-    }
-    return out;
-  }
-
-  var DONE_STATE = {ok:1, err:1, empty:1, cancel:1, warn:1};
-
-  function tileFor(k){
-    var el = stripEl.querySelector('.stile[data-key="' + k + '"]');
-    if (el) return el;
-    el = document.createElement("span");
-    el.dataset.key = k;
-    el.innerHTML = '<i class="sdot"></i><span class="stitle"></span>' +
-      '<span class="track"><span class="fill"></span></span><span class="wipe"></span>';
-    return el;
-  }
-
-  function flashTile(el){
-    el.classList.remove("flash");
-    void el.offsetWidth;
-    el.classList.add("flash");
-    setTimeout(function(){ el.classList.remove("flash"); }, 440);
-  }
-
-  function paintStrip(){
-    if (!stripEl) return;
-    if (!st.busy && !st.searched){
-      stripEl.hidden = true;
-      return;
-    }
-    var order = st.srcList.map(function(s){ return s.key; });
-    Object.keys(st.strip).forEach(function(k){
-      if (order.indexOf(k) < 0) order.push(k);
-    });
-    if (!order.length){
-      stripEl.hidden = true;
-      return;
-    }
-    stripEl.hidden = false;
-
-    var done = 0;
-    var seen = {};
-    order.forEach(function(k, i){
-      var ss = st.strip[k] || {state:"pending"};
-      var settled = !!DONE_STATE[ss.state];
-      if (settled) done++;
-      seen[k] = 1;
-
-      var el = tileFor(k);
-      var busy = ss.state === "pending" && !!ss.startedAt;
-      var cls = busy ? "running" : (settled ? ss.state + " settled" : ss.state);
-      if (settled){
-        if (ss.count > 0) cls += " has-items";
-        else cls += " zero-items";
-      }
-      if (st.filterSource){
-        if (k === st.filterSource) cls += " filter-active";
-        else cls += " filter-dim";
-      }
-      var prevState = el.dataset.ss || "";
-      if (el.dataset.st !== cls) el.className = "stile " + cls;
-      if (settled && !DONE_STATE[prevState]) flashTile(el);
-      el.dataset.st = cls;
-      el.dataset.ss = ss.state;
-      var name = st.names[k] || k;
-      var text = busy
-        ? runningLabel({name:name, startedAt:ss.startedAt, typical:ss.typical})
-        : esc(name) + " · " + (ss.count > 0 ? "<b>" + stripLabel(ss) + "</b>" : stripLabel(ss));
-      var title = el.querySelector(".stitle");
-      if (title && title.innerHTML !== text) title.innerHTML = text;
-      var fill = el.querySelector(".track .fill");
-      if (fill){
-        if (settled) fill.style.width = "100%";
-        else if (!busy) fill.style.width = "0%";
-      }
-      var at = stripEl.children[i];
-      if (at !== el) stripEl.insertBefore(el, at || null);
-    });
-
-    [].slice.call(stripEl.querySelectorAll(".stile")).forEach(function(el){
-      if (!seen[el.dataset.key]) el.remove();
-    });
-
-    var total = st.total || order.length;
-    var cnt = stripEl.querySelector(".scount");
-    if (!cnt){
-      cnt = document.createElement("span");
-      cnt.className = "scount";
-      stripEl.appendChild(cnt);
-    }
-    var ctext = "<b>" + done + "</b> / " + total + " 完成";
-    if (cnt.innerHTML !== ctext) cnt.innerHTML = ctext;
   }
 
   function headHtml(){
@@ -1207,7 +637,7 @@
     st.userShut = {};
     st.autoBudget = 0;
     st.autoTried = {};
-    fetchQ = [];
+    filesMod.reset();
     st.filesCache = {};
     st.filesLoading = {};
     st.filesErr = {};
@@ -1278,172 +708,9 @@
     });
   }
 
-  function setProgress(){
-    if (!progEl || !st.total) return;
-    progEl.style.setProperty("--p", String(Math.min(1, st.done / st.total)));
-  }
-
-  function styleClass(){
-    return st.progStyle === "flow" ? "style-flow" : "style-seg";
-  }
-
-  function buildProg(){
-    if (!progEl) return;
-    progEl.className = "progress " + styleClass();
-    progEl.innerHTML = "";
-    var track = document.createElement("div");
-    track.className = "track";
-    progEl.appendChild(track);
-    if (st.progStyle !== "flow"){
-      var order = st.segOrder && st.segOrder.length ? st.segOrder :
-        (st.srcList && st.srcList.length ? st.srcList.map(function(s){ return s.key; }) : []);
-      if (!order.length){
-        for (var k = 0; k < 9; k++) order.push("src_" + k);
-      }
-      order.forEach(function(key, i){
-        var seg = document.createElement("div");
-        seg.className = "pseg";
-        seg.dataset.key = key;
-        seg.style.animationDelay = (i * 0.08) + "s";
-        var sub = document.createElement("div");
-        sub.className = "sub-fill";
-        sub.style.width = "0%";
-        sub.style.opacity = "0";
-        seg.appendChild(sub);
-        track.appendChild(seg);
-      });
-    } else {
-      var fill = document.createElement("div");
-      fill.className = "fill";
-      fill.innerHTML = '<div class="tex"></div>';
-      track.appendChild(fill);
-    }
-    if (st.progLineOn && st.deadline > 0){
-      var dl = document.createElement("div");
-      dl.className = "deadline";
-      progEl.appendChild(dl);
-    }
-  }
-
-  function recedeProg(celebrate){
-    if (!progEl) return;
-    if (dlRaf){ cancelAnimationFrame(dlRaf); dlRaf = 0; }
-    var gen = st.progGen;
-    var isSeg = st.progStyle !== "flow";
-    if (celebrate){
-      if (isSeg){
-        [].slice.call(progEl.querySelectorAll(".pseg")).forEach(function(seg){
-          seg.className = "pseg on";
-          var sub = seg.querySelector(".sub-fill");
-          if (sub){
-            sub.style.width = "100%";
-            sub.style.opacity = "1";
-          }
-        });
-      } else {
-        progEl.classList.remove("slow");
-        progEl.style.setProperty("--p", "1");
-      }
-    } else {
-      var dlNow = progEl.querySelector(".deadline");
-      if (dlNow) dlNow.classList.remove("show", "passed");
-    }
-    var hold = celebrate ? 280 : 60;
-    setTimeout(function(){
-      if (gen !== st.progGen) return;
-      var dl = progEl.querySelector(".deadline");
-      if (dl) dl.classList.remove("show", "passed");
-      progEl.classList.add("receding");
-      setTimeout(function(){
-        if (!progEl || gen !== st.progGen) return;
-        progEl.classList.remove("receding", "slow");
-        progEl.querySelectorAll(".pseg").forEach(function(seg){
-          seg.className = "pseg";
-          var sub = seg.querySelector(".sub-fill");
-          if (sub){
-            sub.style.width = "0%";
-            sub.style.opacity = "0";
-          }
-        });
-        progEl.style.setProperty("--p", "0");
-      }, 360);
-    }, hold);
-  }
-
-  function paintClock(){
-    if (!progEl) return;
-    var clk = progEl.parentNode && progEl.parentNode.querySelector(".progclock");
-    if (clk){
-      var txt = ((performance.now() - st.t0) / 1000).toFixed(1) + "s";
-      if (clk.textContent !== txt) clk.textContent = txt;
-    }
-  }
-
-  function paintRunning(){
-    if (!stripEl) return;
-    var now = performance.now();
-    [].slice.call(stripEl.querySelectorAll(".stile.running")).forEach(function(el){
-      var ss = st.strip[el.dataset.key];
-      if (!ss || ss.state !== "pending" || !ss.startedAt) return;
-      var title = el.querySelector(".stitle");
-      var text = runningLabel({
-        name: st.names[el.dataset.key] || el.dataset.key,
-        startedAt: ss.startedAt, typical: ss.typical,
-      });
-      if (title && title.innerHTML !== text) title.innerHTML = text;
-      var fill = el.querySelector(".track .fill");
-      if (fill){
-        var used = now - ss.startedAt;
-        var typ = ss.typical || SOURCE_BASE_TYPICAL[el.dataset.key] || 10000;
-        var ratio = typ > 0 ? Math.min(0.985, used / typ) : 0;
-        fill.style.width = (ratio * 100).toFixed(1) + "%";
-        if (progEl && st.progStyle !== "flow"){
-          var seg = progEl.querySelector('.pseg[data-key="' + el.dataset.key + '"]');
-          if (seg && !seg.classList.contains("on") && !seg.classList.contains("err")){
-            var psub = seg.querySelector(".sub-fill");
-            if (psub){
-              psub.style.width = (ratio * 100).toFixed(1) + "%";
-              psub.style.opacity = ratio > 0 ? "1" : "0";
-            }
-            if (used > typ && !seg.classList.contains("warned")){
-              seg.classList.add("warned");
-            }
-          }
-        }
-      }
-    });
-  }
-
-  function dlLoop(){
-    if (!st.busy || !progEl){ dlRaf = 0; return; }
-    var elapsed = (performance.now() - st.t0) / 1000;
-    var dl = st.progStyle === "segment" ? progEl.querySelector(".deadline") : null;
-    if (dl && st.deadline > 0){
-      var ratio = Math.min(1, elapsed / (st.deadline / 1000));
-      dl.style.left = (ratio * 100) + "%";
-      dl.classList.add("show");
-      dl.classList.toggle("passed", ratio >= 1);
-    }
-    if (st.progStyle === "flow"){
-      progEl.classList.toggle("slow", st.deadline > 0 &&
-        elapsed > st.deadline / 1000 && st.done < st.total);
-    }
-    paintClock();
-    paintRunning();
-    dlRaf = requestAnimationFrame(dlLoop);
-  }
-
-  function stopProgress(celebrate){
-    if (!progEl) return;
-    progEl.classList.remove("on");
-    progEl.classList.remove("wait");
-    if (celebrate === true) st.tEnd = performance.now();
-    recedeProg(celebrate === true);
-  }
-
   function abortSearch(msg){
     clearWatchdog();
-    flushHist();
+    prog.flushHist();
     if (st.token) HC.api.cancelSearch(st.token);
     st.startSeq++;
     st.busy = false;
@@ -1451,7 +718,7 @@
     st.pending = [];
     goBtn.innerHTML = GO_BTN_INNER;
     goBtn.classList.remove("stop");
-    stopProgress();
+    prog.stop();
     drawerHide();
     finishRail();
     paintSrcs();
@@ -1467,7 +734,7 @@
     }
     if (st.busy){
       clearWatchdog();
-      flushHist();
+      prog.flushHist();
       HC.api.cancelSearch(st.token);
       st.startSeq++;
       st.busy = false;
@@ -1477,10 +744,10 @@
         if (st.strip[k].state === "pending" || st.strip[k].state === "busy") st.strip[k] = {state:"cancel"};
       });
       if (Object.keys(st.strip).length) st.searched = true;
-      paintStrip();
+      prog.paintStrip();
       goBtn.innerHTML = GO_BTN_INNER;
       goBtn.classList.remove("stop");
-      stopProgress();
+      prog.stop();
       drawerHide();
       finishRail();
       paintSrcs();
@@ -1495,33 +762,14 @@
     st.query = q;
     st.qphrase = q.toLowerCase();
     st.qtokens = st.qphrase.split(/\s+/).filter(Boolean);
-    st.hlRe = st.qtokens.length
-      ? new RegExp(st.qtokens.slice().sort(function(a, b){ return b.length - a.length; })
-          .map(reEscape).join("|"), "gi")
-      : null;
+    st.hlRe = rank.buildHlRe(st.qtokens);
     reset();
-    st.t0 = performance.now();
-    st.srcList.forEach(function(s){
-      st.strip[s.key] = {
-        state: "pending",
-        startedAt: st.t0,
-        typical: sourceHist[s.key] || SOURCE_BASE_TYPICAL[s.key] || 10000
-      };
-    });
-    st.segOrder = st.srcList.map(function(s){ return s.key; });
-    if (!st.segOrder.length) st.segOrder = Object.keys(st.strip);
-    var dlMs = HC.settings ? parseInt(HC.settings.soft_deadline_ms, 10) : NaN;
-    st.deadline = isNaN(dlMs) ? 3000 : dlMs;
-    st.progGen = (st.progGen || 0) + 1;
-    buildProg();
-    progEl.classList.add("on", "wait");
-    progEl.style.setProperty("--p", "0");
-    if (!dlRaf) dlRaf = requestAnimationFrame(dlLoop);
+    prog.start();
     st.busy = true;
     resetWatchdog();
     HC.sfx.play("start");
     renderRows();
-    paintStrip();
+    prog.paintStrip();
     paintBadge();
     st.failed = 0;
     drawerHide();
@@ -1541,7 +789,7 @@
       st.total = res.total;
       st.parsed = res.query || null;
       st.rev++;
-      setProgress();
+      prog.setProgress();
       paintSrcs();
       replayPending();
     }).catch(function(err){
@@ -1552,13 +800,13 @@
   function searchDone(){
     clearWatchdog();
     cancelPaint();
-    flushHist();
+    prog.flushHist();
     st.busy = false;
     st.searched = true;
     st.rev++;
     goBtn.innerHTML = GO_BTN_INNER;
     goBtn.classList.remove("stop");
-    stopProgress(true);
+    prog.stop(true);
     st.errors = st.errors || {};
     var fails = Object.keys(st.errors).filter(function(k){ return k; }).length;
     var total = st.items.length;
@@ -1572,12 +820,12 @@
     Object.keys(st.strip).forEach(function(k){
       if (st.strip[k].state === "pending") st.strip[k] = {state:"cancel"};
     });
-    paintStrip();
+    prog.paintStrip();
     var curRows = rowsEl.querySelectorAll(".srow");
     var curRow = st.cursor >= 0 ? curRows[st.cursor] : null;
     var curHash = curRow && curRow.dataset ? curRow.dataset.hash : "";
     renderRows();
-    autoExpand(AUTO_TOTAL, true);
+    filesMod.autoExpand(filesMod.AUTO_TOTAL, true);
     if (curHash){
       var list = visible();
       for (var i = 0; i < list.length; i++){
@@ -1642,7 +890,7 @@
 
   function applySettings(s){
     st.selbarOn = !!s && s.selbar === true;
-    autoFiles = !s || s.auto_files !== false;
+    filesMod.setAutoFiles(!s || s.auto_files !== false);
     var style = s && s.progress_style === "flow" ? "flow" : "segment";
     var line = !s || s.progress_line !== false;
     var dlMs = s ? parseInt(s.soft_deadline_ms, 10) : NaN;
@@ -1651,7 +899,7 @@
       st.progStyle = style;
       st.progLineOn = line;
       st.deadline = deadline;
-      buildProg();
+      prog.build();
     }
     updateSelUI(true);
   }
@@ -1678,7 +926,7 @@
         if (fresh && (st.renderedCount || 0) < CHUNK_SIZE) appendRows(fresh);
       }
       paintBadge();
-      autoExpand(AUTO_EARLY, false, arrived);
+      filesMod.autoExpand(filesMod.AUTO_EARLY, false, arrived);
     });
   }
 
@@ -1697,30 +945,12 @@
       captcha: function(d){ dispatch("captcha", d); },
       start: function(d){
         if (!dispatch("start", d)) return;
-        var one = st.strip[d.key];
-        if (!one || one.state !== "pending") return;
-        if (!one.startedAt) one.startedAt = performance.now();
-        one.typical = sourceHist[d.key] || Number(d.typical_ms) || SOURCE_BASE_TYPICAL[d.key] || 2000;
-        paintStrip();
+        prog.onSourceStart(d);
       },
       source: function(d){
         if (!dispatch("source", d)) return;
         st.done += 1;
-        var one = st.strip[d.key];
-        var actualMs = performance.now() - (one && one.startedAt ? one.startedAt : st.t0);
-        if (actualMs > 80){
-          sourceHist[d.key] = sourceHist[d.key] ? Math.round(sourceHist[d.key] * 0.4 + actualMs * 0.6) : Math.round(actualMs);
-          histDirty = true;
-        }
-        if (progEl) progEl.classList.remove("wait");
-        var segRed = d.state === "err" || (!d.state && d.err && d.outcome !== "empty");
-        var seg = progEl && progEl.querySelector('.pseg[data-key="' + d.key + '"]');
-        if (seg){
-          seg.className = "pseg" + (segRed ? " err" : " on");
-          var psub = seg.querySelector(".sub-fill");
-          if (psub) psub.style.width = "100%";
-        }
-        setProgress();
+        prog.onSourceFinish(d);
         var name = st.names[d.key] || d.key;
         var ss = d.state || (d.err ? "err" : (d.count ? "ok" : "empty"));
         if (d.outcome === "cancel"){
@@ -1748,7 +978,7 @@
                              cached:!!d.cached};
         }
         renderTip();
-        paintStrip();
+        prog.paintStrip();
         paintBadge();
         paintSrcs();
       },
@@ -1757,7 +987,7 @@
         st.settled = true;
         renderRows();
         paintBadge();
-        paintStrip();
+        prog.paintStrip();
         paintSrcs();
       },
       batch: function(d){
@@ -1802,121 +1032,6 @@
         searchDone();
       }
     };
-  }
-
-  var autoT = null;
-
-
-  function stopAuto(){
-    if (autoT){
-      clearInterval(autoT);
-      autoT = null;
-    }
-  }
-
-  function startAuto(){
-    stopAuto();
-    autoT = setInterval(function(){
-      if (!marquee || !marquee.active){
-        stopAuto();
-        return;
-      }
-      var rect = marquee.rect;
-      var edge = 24;
-      var dir = 0;
-      if (marquee.y < rect.top + edge) dir = -1;
-      else if (marquee.y > rect.bottom - edge) dir = 1;
-      if (dir){
-        rowsEl.scrollTop += dir * 12;
-        paintMarquee();
-      }
-    }, 16);
-  }
-
-  function collectSpans(rect, sx, sy){
-    return [].slice.call(rowsEl.querySelectorAll(".srow")).map(function(row){
-      var rc = row.getBoundingClientRect();
-      return {
-        h: row.dataset.hash, el: row,
-        l: rc.left - rect.left + sx, r: rc.right - rect.left + sx,
-        t: rc.top - rect.top + sy, b: rc.bottom - rect.top + sy
-      };
-    });
-  }
-
-  function paintMarquee(){
-    var rect = marquee.rect;
-    var sx = rowsEl.scrollLeft, sy = rowsEl.scrollTop;
-    var cx = marquee.x - rect.left + sx, cy = marquee.y - rect.top + sy;
-    var l = Math.min(marquee.cx0, cx), t = Math.min(marquee.cy0, cy);
-    var r = Math.max(marquee.cx0, cx), b = Math.max(marquee.cy0, cy);
-    marquee.el.style.left = l + "px";
-    marquee.el.style.top = t + "px";
-    marquee.el.style.width = (r - l) + "px";
-    marquee.el.style.height = (b - t) + "px";
-    marquee.spans.forEach(function(sp){
-      var hit = sp.l < r && sp.r > l && sp.t < b && sp.b > t;
-      if (hit === !!st.sel[sp.h]) return;
-      if (hit) st.sel[sp.h] = true;
-      else delete st.sel[sp.h];
-      if (sp.el) sp.el.classList.toggle("sel", hit);
-    });
-    syncSelbar();
-  }
-
-  function endMarquee(e){
-    if (!marquee || e.pointerId !== marquee.id) return;
-    var m = marquee;
-    marquee = null;
-    rowsEl.classList.remove("mq-ing");
-    stopAuto();
-    if (m.el) m.el.remove();
-    if (m.active){
-      justMarqueed = true;
-      st.anchor = "";
-      updateSelUI();
-    }
-  }
-  function bindMarquee(){
-    rowsEl.addEventListener("pointerdown", function(e){
-      if (e.button !== 0) return;
-      justMarqueed = false;
-      if (e.shiftKey || e.ctrlKey || e.metaKey) return;
-      if (e.target.closest(".fpanel, .fchev, button, a, input, textarea")) return;
-      var rect = rowsEl.getBoundingClientRect();
-      if (e.clientX > rect.right - (rowsEl.offsetWidth - rowsEl.clientWidth)) return;
-      rowsEl.classList.add("mq-ing");
-      marquee = {
-        id: e.pointerId, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY,
-        cx0: e.clientX - rect.left + rowsEl.scrollLeft,
-        cy0: e.clientY - rect.top + rowsEl.scrollTop,
-        rect: rect, spans: null, visList: null, active: false, el: null
-      };
-    });
-
-    rowsEl.addEventListener("pointermove", function(e){
-      if (!marquee || e.pointerId !== marquee.id) return;
-      marquee.x = e.clientX;
-      marquee.y = e.clientY;
-      var dx = e.clientX - marquee.x0, dy = e.clientY - marquee.y0;
-      if (!marquee.active){
-        if (Math.abs(dx) < 4 && Math.abs(dy) < 4) return;
-        marquee.active = true;
-        try{ rowsEl.setPointerCapture(e.pointerId); }catch(err){}
-        var el = document.createElement("div");
-        el.className = "marquee";
-        rowsEl.appendChild(el);
-        marquee.el = el;
-        st.sel = {};
-        marquee.visList = visible();
-        marquee.spans = collectSpans(marquee.rect, rowsEl.scrollLeft, rowsEl.scrollTop);
-        startAuto();
-      }
-      paintMarquee();
-    });
-
-    rowsEl.addEventListener("pointerup", endMarquee);
-    rowsEl.addEventListener("pointercancel", endMarquee);
   }
 
   function mount(mountEl){
@@ -1977,6 +1092,7 @@
 
     mountEl.appendChild(root);
     rowsEl = root.querySelector("#rows");
+    filesMod.attach(rowsEl);
     var scrollRaf = 0;
     rowsEl.addEventListener("scroll", function(){
       if (scrollRaf) return;
@@ -2004,6 +1120,7 @@
     headEl = root.querySelector("#shead");
     progEl = root.querySelector("#prog");
     stripEl = root.querySelector("#srcstrip");
+    prog.attach(progEl, stripEl);
     stripEl.addEventListener("click", function(e){
       var tile = e.target.closest(".stile");
       if (!tile) return;
@@ -2014,7 +1131,7 @@
       } else {
         st.filterSource = k;
       }
-      paintStrip();
+      prog.paintStrip();
       renderRows();
       updateSelUI();
     });
@@ -2128,16 +1245,13 @@
     });
 
     rowsEl.addEventListener("click", function(e){
-      if (justMarqueed){
-        justMarqueed = false;
-        return;
-      }
+      if (mq.consumeJustMarqueed()) return;
       var chev = e.target.closest(".fchev");
       if (chev){
         var ch = chev.dataset.hash;
         if (st.open[ch]){ delete st.open[ch]; st.userShut[ch] = true; }
         else { st.open[ch] = true; delete st.userShut[ch]; delete st.filesErr[ch]; }
-        renderPanels();
+        filesMod.renderPanels();
         return;
       }
       if (e.target.closest(".fpanel")) return;
@@ -2179,7 +1293,7 @@
       updateSelUI();
     });
 
-    bindMarquee();
+    mq.bind(rowsEl);
 
     rowsEl.addEventListener("dblclick", function(e){
       var row = e.target.closest(".srow");

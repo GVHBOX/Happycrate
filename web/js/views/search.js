@@ -54,6 +54,7 @@
     filesCache: {}, filesLoading: {}, filesErr: {}, autoBudget: 0, autoTried: {},
     selbarOn: false, progStyle: "segment", progLineOn: true,
     filterSource: "",
+    textModeHash: "",
     segOrder: [], t0: 0, deadline: 3000,
     renderedCount: 0
   };
@@ -312,7 +313,9 @@
   }
 
   function rowHtml(it, i, animate){
-    var cls = "srow" + (i % 2 ? " alt" : "") + (st.sel[it.hash] ? " sel" : "") + (i === st.cursor ? " cursor" : "");
+    var isCopied = !!(HC.copied && HC.copied.has(it));
+    var cls = "srow" + (i % 2 ? " alt" : "") + (st.sel[it.hash] ? " sel" : "") +
+      (i === st.cursor ? " cursor" : "") + (isCopied ? " copied" : "");
     var anim = animate
       ? ' style="animation:rowIn .3s var(--land) both ' + Math.min(i, 10) * 28 + 'ms"'
       : "";
@@ -325,11 +328,17 @@
       : "";
     return '<div class="' + cls + '" id="hc-row-' + i + '" data-hash="' + esc(it.hash) + '"' + anim +
       ' role="row" aria-selected="' + (st.sel[it.hash] ? "true" : "false") + '">' +
-      '<span class="c-idx" role="gridcell">' + rank.pad(i) + '</span>' +
+      '<span class="c-idx" role="gridcell"' + (isCopied ? ' title="已复制"' : '') + '>' +
+        '<span class="idx-num">' + rank.pad(i) + '</span>' +
+        '<span class="idx-chk" aria-hidden="true">' + ICONS.check + '</span>' +
+      '</span>' +
       '<span class="c-size" role="gridcell">' + esc(it.sizeText) + '</span>' +
       '<span class="c-time" role="gridcell">' + esc(it.addedText) + '</span>' +
       '<span class="c-seed ' + rank.tier(it.seeders) + '" role="gridcell">' + rank.fmtCount(it.seeders) + '</span>' +
-      '<span class="c-title" role="gridcell" title="' + esc(it.title) + '">' + title + chev + '</span>' +
+      '<span class="c-title" role="gridcell" title="' + esc(it.title) + '">' +
+        '<span class="tt">' + title + '</span>' +
+        '<span class="cp-pill">已复制</span>' + chev +
+      '</span>' +
       '<span class="c-src" role="gridcell" title="' + esc(src) + '">' + esc(src) + '</span></div>';
   }
 
@@ -348,6 +357,7 @@
     '<path d="M11 15h8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
 
   function renderRows(){
+    exitTextMode();
     var list = visible();
     if (!list.length){
       st.renderedCount = 0;
@@ -421,8 +431,22 @@
   function renumber(){
     [].slice.call(rowsEl.querySelectorAll(".srow")).forEach(function(row, i){
       row.classList.toggle("alt", i % 2 === 1);
-      var idx = row.querySelector(".c-idx");
+      var idx = row.querySelector(".c-idx .idx-num");
       if (idx) idx.textContent = rank.pad(i);
+    });
+  }
+
+  function syncCopiedRows(){
+    if (!rowsEl || !rowsEl.isConnected || !HC.copied) return;
+    [].slice.call(rowsEl.querySelectorAll(".srow")).forEach(function(row){
+      var it = itemByHash(row.dataset.hash);
+      var on = !!(it && HC.copied.has(it));
+      row.classList.toggle("copied", on);
+      var idx = row.querySelector(".c-idx");
+      if (idx){
+        if (on) idx.title = "已复制";
+        else idx.removeAttribute("title");
+      }
     });
   }
 
@@ -523,6 +547,7 @@
   }
 
   var ctxEl = null;
+  var textDragStarted = false;
 
   function closeCtx(){
     if (!ctxEl) return;
@@ -540,8 +565,118 @@
     return "迅雷";
   }
 
+  function clearDomSelection(){
+    try{
+      var sel = window.getSelection();
+      if (sel) sel.removeAllRanges();
+    }catch(e){}
+  }
+
+  function activeTextRow(){
+    if (!st.textModeHash || !rowsEl) return null;
+    return rowsEl.querySelector(".srow.text-mode");
+  }
+
+  function activeTitleEl(){
+    var row = activeTextRow();
+    return row ? row.querySelector(".c-title .tt") : null;
+  }
+
+  function getActiveSelectionText(){
+    var tt = activeTitleEl();
+    if (!tt) return "";
+    var sel = window.getSelection ? window.getSelection() : null;
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return "";
+    var range = sel.getRangeAt(0);
+    if (!tt.contains(range.commonAncestorContainer)) return "";
+    return sel.toString();
+  }
+
+  function exitTextMode(){
+    if (!st.textModeHash) return;
+    st.textModeHash = "";
+    if (rowsEl){
+      rowsEl.querySelectorAll(".srow.text-mode").forEach(function(r){
+        r.classList.remove("text-mode");
+        var ct = r.querySelector(".c-title");
+        if (ct && ct.hasAttribute("data-orig-title")){
+          ct.setAttribute("title", ct.getAttribute("data-orig-title") || "");
+          ct.removeAttribute("data-orig-title");
+        }
+      });
+    }
+    clearDomSelection();
+  }
+
+  function enterTextMode(row){
+    if (!row) return;
+    var hash = row.dataset.hash;
+    if (!hash) return;
+    if (st.textModeHash === hash) return;
+    exitTextMode();
+    closeCtx();
+    st.textModeHash = hash;
+    row.classList.add("text-mode");
+    var ct = row.querySelector(".c-title");
+    if (ct && ct.hasAttribute("title")){
+      ct.setAttribute("data-orig-title", ct.getAttribute("title") || "");
+      ct.removeAttribute("title");
+    }
+    clearDomSelection();
+  }
+
+  function doCopySelectedText(picked){
+    var text = String(picked || "");
+    if (!text) return;
+    HC.motion.copy(text).then(function(ok){
+      if (ok){
+        HC.sfx.play("copy");
+        flash("已复制选中文本", "ok");
+        exitTextMode();
+      } else {
+        HC.sfx.play("fail");
+        HC.motion.toast("复制失败", "err");
+      }
+    });
+  }
+
+  function searchSelectedText(raw){
+    var q = String(raw || "").trim();
+    if (!q) return;
+    exitTextMode();
+    if (st.busy) go();
+    inp.value = q;
+    var clr = root && root.querySelector("#sentryClear");
+    if (clr) clr.hidden = !q;
+    go();
+  }
+
+  function openTextCtx(x, y, picked){
+    closeCtx();
+    ctxEl = document.createElement("div");
+    ctxEl.className = "menu";
+    ctxEl.style.left = x + "px";
+    ctxEl.style.top = y + "px";
+    ctxEl.style.transformOrigin = "top left";
+    ctxEl.innerHTML =
+      '<button class="mi" data-ta="copy">' + ICONS.copy + '复制选中</button>' +
+      '<button class="mi" data-ta="search">' + ICONS.search + '搜选中词</button>';
+    document.body.appendChild(ctxEl);
+    ctxEl.style.left = Math.max(4, Math.min(x, window.innerWidth - ctxEl.offsetWidth - 8)) + "px";
+    ctxEl.style.top = Math.max(4, Math.min(y, window.innerHeight - ctxEl.offsetHeight - 8)) + "px";
+    ctxEl.addEventListener("mousedown", function(e){ e.preventDefault(); });
+    ctxEl.addEventListener("click", function(e){
+      var b = e.target.closest("[data-ta]");
+      if (!b) return;
+      closeCtx();
+      if (b.dataset.ta === "copy") doCopySelectedText(picked);
+      else if (b.dataset.ta === "search") searchSelectedText(picked);
+    });
+  }
+
   function openCtx(x, y){
     closeCtx();
+    var anyCopied = HC.copied && selList().some(function(it){ return HC.copied.has(it); });
     ctxEl = document.createElement("div");
     ctxEl.className = "menu";
     ctxEl.style.left = x + "px";
@@ -550,7 +685,8 @@
     ctxEl.innerHTML =
       '<button class="mi" data-a="copy">' + ICONS.copy + '复制磁力</button>' +
       '<button class="mi" data-a="title">' + ICONS.copy + '复制标题</button>' +
-      '<button class="mi" data-a="dl">' + ICONS.dl + '投递到' + dlLabel() + '</button>';
+      '<button class="mi" data-a="dl">' + ICONS.dl + '投递到' + dlLabel() + '</button>' +
+      (anyCopied ? '<button class="mi" data-a="unmark">' + ICONS.clear + '清除已复制标记</button>' : '');
     document.body.appendChild(ctxEl);
     ctxEl.style.left = Math.max(4, Math.min(x, window.innerWidth - ctxEl.offsetWidth - 8)) + "px";
     ctxEl.style.top = Math.max(4, Math.min(y, window.innerHeight - ctxEl.offsetHeight - 8)) + "px";
@@ -560,7 +696,10 @@
       closeCtx();
       if (b.dataset.a === "copy") doCopy();
       else if (b.dataset.a === "title") doCopyTitle();
-      else doSend();
+      else if (b.dataset.a === "unmark"){
+        if (HC.copied) HC.copied.unmark(selList());
+        syncCopiedRows();
+      } else doSend();
     });
   }
 
@@ -585,9 +724,12 @@
     }
     if (overCap(magnets.length)) return;
     HC.motion.copy(text).then(function(ok){
-      if (ok) HC.sfx.play("copy");
-      if (ok) flash(magnets.length > 1 ? "已复制 " + magnets.length + " 条磁力" : "已复制磁力链接", "ok");
-      else { HC.sfx.play("fail"); HC.motion.toast("复制失败", "err"); }
+      if (ok){
+        if (HC.copied) HC.copied.mark(list.filter(function(it){ return it.magnet; }));
+        syncCopiedRows();
+        HC.sfx.play("copy");
+        flash(magnets.length > 1 ? "已复制 " + magnets.length + " 条磁力" : "已复制磁力链接", "ok");
+      } else { HC.sfx.play("fail"); HC.motion.toast("复制失败", "err"); }
     });
   }
 
@@ -617,8 +759,11 @@
     }
     if (overCap(magnets.length)) return;
     HC.api.deliver(magnets).then(function(r){
-      if (r && r.ok) HC.sfx.play("deliver");
-      else HC.sfx.play("fail");
+      if (r && r.ok){
+        if (HC.copied) HC.copied.mark(list.filter(function(it){ return it.magnet; }));
+        syncCopiedRows();
+        HC.sfx.play("deliver");
+      } else HC.sfx.play("fail");
       flash(r.message || (r.ok ? "已提交" : "投递失败"), r.ok ? "ok" : "err");
     }).catch(function(err){
       HC.sfx.play("fail");
@@ -633,6 +778,7 @@
     hashIdx = {};
     st.sel = {};
     st.anchor = "";
+    st.textModeHash = "";
     st.open = {};
     st.userShut = {};
     st.autoBudget = 0;
@@ -657,6 +803,8 @@
     st.searched = false;
     st.token = null;
     st.challengeUntil = 0;
+    st.skippedChallenges = {};
+    st.autoOpenedChallenge = false;
     st.pending = [];
     nohashSeq = 0;
     renderTip();
@@ -686,7 +834,9 @@
     if (!st.busy) return false;
     if (st.token !== null){
       if (!d || d.token !== st.token) return false;
-      if (type === "captcha") st.challengeUntil = performance.now() + d.wait_ms;
+      if (type === "captcha" && d.wait_ms){
+        st.challengeUntil = Math.max(st.challengeUntil || 0, performance.now() + d.wait_ms);
+      }
       resetWatchdog();
       return true;
     }
@@ -741,7 +891,8 @@
       st.token = 0;
       st.pending = [];
       Object.keys(st.strip).forEach(function(k){
-        if (st.strip[k].state === "pending" || st.strip[k].state === "busy") st.strip[k] = {state:"cancel"};
+        var cur = st.strip[k].state;
+        if (cur === "pending" || cur === "busy" || cur === "challenge") st.strip[k] = {state:"cancel"};
       });
       if (Object.keys(st.strip).length) st.searched = true;
       prog.paintStrip();
@@ -818,7 +969,7 @@
     finishRail();
     drawerHide();
     Object.keys(st.strip).forEach(function(k){
-      if (st.strip[k].state === "pending") st.strip[k] = {state:"cancel"};
+      if (st.strip[k].state === "pending" || st.strip[k].state === "challenge") st.strip[k] = {state:"cancel"};
     });
     prog.paintStrip();
     var curRows = rowsEl.querySelectorAll(".srow");
@@ -940,9 +1091,38 @@
     st.pendingArrived = [];
   }
 
+  function maybeAutoOpenChallenge(){
+    if (!st.busy || st.autoOpenedChallenge || st.items.length > 0) return;
+    var challengeKeys = [];
+    var keys = Object.keys(st.strip);
+    for (var i = 0; i < keys.length; i++){
+      var k = keys[i];
+      var s = st.strip[k] && st.strip[k].state;
+      if (s === "pending" || s === "busy") return;
+      if (s === "challenge") challengeKeys.push(k);
+    }
+    if (!challengeKeys.length) return;
+    st.autoOpenedChallenge = true;
+    if (HC.api && HC.api.openChallenge) HC.api.openChallenge(challengeKeys[0]);
+  }
+
   function buildHooks(){
     return {
-      captcha: function(d){ dispatch("captcha", d); },
+      captcha: function(d){
+        if (!dispatch("captcha", d)) return;
+        var k = d && d.key;
+        if (!k) return;
+        var name = st.names[k] || k;
+        if (d.state === "dismissed"){
+          st.skippedChallenges[k] = true;
+          return;
+        }
+        prog.onChallenge(d);
+        if (d.state === "pending"){
+          drawerShow(name, "待验证", false);
+          maybeAutoOpenChallenge();
+        }
+      },
       start: function(d){
         if (!dispatch("start", d)) return;
         prog.onSourceStart(d);
@@ -953,9 +1133,17 @@
         prog.onSourceFinish(d);
         var name = st.names[d.key] || d.key;
         var ss = d.state || (d.err ? "err" : (d.count ? "ok" : "empty"));
+        var wasChallenge = !!st.skippedChallenges[d.key]
+          || (st.strip[d.key] && st.strip[d.key].state === "challenge");
         if (d.outcome === "cancel"){
-          st.lines.push({text: name + "：已停止", bad: false});
-          st.strip[d.key] = {state:"cancel"};
+          if (wasChallenge){
+            st.lines.push({text: name + "：已跳过", bad: false});
+            drawerShow(name, "已跳过", false);
+            st.strip[d.key] = {state:"skip"};
+          } else {
+            st.lines.push({text: name + "：已停止", bad: false});
+            st.strip[d.key] = {state:"cancel"};
+          }
         } else if (ss === "err"){
           st.lines.push({text: name + "：失败（" + (d.err || "请求失败") + "）", bad: true});
           st.failed += 1;
@@ -981,6 +1169,7 @@
         prog.paintStrip();
         paintBadge();
         paintSrcs();
+        maybeAutoOpenChallenge();
       },
       settled: function(d){
         if (!dispatch("settled", d)) return;
@@ -1122,10 +1311,24 @@
     stripEl = root.querySelector("#srcstrip");
     prog.attach(progEl, stripEl);
     stripEl.addEventListener("click", function(e){
+      var skipBtn = e.target.closest("[data-skip]");
+      if (skipBtn){
+        e.stopPropagation();
+        var sk = skipBtn.dataset.skip;
+        if (sk){
+          st.skippedChallenges[sk] = true;
+          if (HC.api && HC.api.dismissChallenge) HC.api.dismissChallenge(sk);
+        }
+        return;
+      }
       var tile = e.target.closest(".stile");
       if (!tile) return;
       var k = tile.dataset.key;
       if (!k) return;
+      if (tile.classList.contains("challenge")){
+        if (HC.api && HC.api.openChallenge) HC.api.openChallenge(k);
+        return;
+      }
       if (st.filterSource === k){
         st.filterSource = "";
       } else {
@@ -1134,6 +1337,16 @@
       prog.paintStrip();
       renderRows();
       updateSelUI();
+    });
+    stripEl.addEventListener("contextmenu", function(e){
+      var tile = e.target.closest(".stile.challenge");
+      if (!tile) return;
+      e.preventDefault();
+      var k = tile.dataset.key;
+      if (k){
+        st.skippedChallenges[k] = true;
+        if (HC.api && HC.api.dismissChallenge) HC.api.dismissChallenge(k);
+      }
     });
     paintBadge(true);
 
@@ -1246,6 +1459,12 @@
 
     rowsEl.addEventListener("click", function(e){
       if (mq.consumeJustMarqueed()) return;
+      if (st.textModeHash){
+        if (textDragStarted || (e.target.closest(".srow.text-mode .c-title") && !e.target.closest(".fchev"))){
+          return;
+        }
+        exitTextMode();
+      }
       var chev = e.target.closest(".fchev");
       if (chev){
         var ch = chev.dataset.hash;
@@ -1296,21 +1515,31 @@
     mq.bind(rowsEl);
 
     rowsEl.addEventListener("dblclick", function(e){
+      if (e.target.closest(".fchev, .fpanel")) return;
       var row = e.target.closest(".srow");
       if (!row) return;
+      if (st.textModeHash === row.dataset.hash) return;
       st.sel = {};
       st.sel[row.dataset.hash] = true;
       st.anchor = row.dataset.hash;
       updateSelUI();
-      row.classList.add("flash");
-      setTimeout(function(){ row.classList.remove("flash"); }, 180);
-      doCopy();
+      enterTextMode(row);
     });
 
     rowsEl.addEventListener("contextmenu", function(e){
       var row = e.target.closest(".srow");
       if (!row) return;
       e.preventDefault();
+      if (st.textModeHash && row.dataset.hash === st.textModeHash){
+        var picked = getActiveSelectionText();
+        if (picked && picked.trim()){
+          openTextCtx(e.clientX, e.clientY, picked);
+          return;
+        }
+        exitTextMode();
+      } else if (st.textModeHash){
+        exitTextMode();
+      }
       if (!st.sel[row.dataset.hash]){
         st.sel = {};
         st.sel[row.dataset.hash] = true;
@@ -1320,11 +1549,23 @@
       openCtx(e.clientX, e.clientY);
     });
 
+    if (mount._docDown) document.removeEventListener("pointerdown", mount._docDown, true);
     if (mount._docClick) document.removeEventListener("click", mount._docClick);
     if (mount._docKey) document.removeEventListener("keydown", mount._docKey);
 
+    mount._docDown = function(e){
+      textDragStarted = !!(st.textModeHash && e.button === 0 && e.target.closest &&
+        e.target.closest(".srow.text-mode .c-title") && !e.target.closest(".fchev"));
+    };
     mount._docClick = function(e){
       if (ctxEl && !e.target.closest(".menu")) closeCtx();
+      if (textDragStarted){
+        textDragStarted = false;
+        return;
+      }
+      if (st.textModeHash && !e.target.closest(".srow.text-mode .c-title") && !e.target.closest(".menu")){
+        exitTextMode();
+      }
     };
     mount._docKey = function(e){
       if (!root || !root.isConnected) return;
@@ -1332,6 +1573,7 @@
       var tag = (e.target && e.target.tagName || "").toLowerCase();
       if (e.key === "Escape"){
         if (ctxEl){ closeCtx(); return; }
+        if (st.textModeHash){ exitTextMode(); return; }
         var act = document.activeElement;
         var inSearch = act === inp || (act && act.id === "heroInp");
         if (inSearch){
@@ -1353,9 +1595,30 @@
         if (!st.hero) showHero();
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && (e.key === "c" || e.key === "C")){
+        if (st.textModeHash){
+          var picked = getActiveSelectionText();
+          if (picked){
+            e.preventDefault();
+            doCopySelectedText(picked);
+          }
+        }
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && (e.key === "a" || e.key === "A")){
         if (tag === "input" || tag === "textarea") return;
         e.preventDefault();
+        if (st.textModeHash){
+          var tt = activeTitleEl();
+          if (tt && window.getSelection){
+            var range = document.createRange();
+            range.selectNodeContents(tt);
+            var sel = window.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(range);
+          }
+          return;
+        }
         if (!visible().length) return;
         st.sel = {};
         visible().forEach(function(it){ st.sel[it.hash] = true; });
@@ -1363,6 +1626,7 @@
       }
       if ((e.ctrlKey || e.metaKey) && (e.key === "k" || e.key === "K" || e.key === "f" || e.key === "F")){
         e.preventDefault();
+        exitTextMode();
         var heroInp = st.hero ? document.getElementById("heroInp") : null;
         var targetInp = heroInp || inp;
         if (targetInp){
@@ -1371,6 +1635,7 @@
         }
         return;
       }
+      if (st.textModeHash) return;
       if (st.hero) return;
       var act = document.activeElement;
       var inSearchBox = act === inp || (act && act.id === "heroInp");
@@ -1408,6 +1673,7 @@
         }
       }
     };
+    document.addEventListener("pointerdown", mount._docDown, true);
     document.addEventListener("click", mount._docClick);
     document.addEventListener("keydown", mount._docKey);
 
@@ -1458,6 +1724,10 @@
       loadSourcesOnce();
       HC.api.getSettings().then(applySettings);
     });
+    if (mount._unsubCopied) mount._unsubCopied();
+    if (HC.copied && HC.copied.subscribe){
+      mount._unsubCopied = HC.copied.subscribe(syncCopiedRows);
+    }
 
     if (st.hero) showHero();
 

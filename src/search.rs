@@ -729,13 +729,16 @@ fn await_hard_stop(
         return;
     }
     let mut held = false;
-    let hold_limit = Instant::now() + crate::web_fetch::CHALLENGE_TIMEOUT;
-    while sources::batch_alive(token)
-        && crate::web_fetch::has_active_challenge()
-        && Instant::now() < hold_limit
-    {
+    while sources::batch_alive(token) {
+        let Some(until) = crate::web_fetch::challenge_hold_until() else {
+            break;
+        };
+        if Instant::now() >= until {
+            break;
+        }
         held = true;
-        if wait_until(gate, Instant::now() + Duration::from_millis(200)) {
+        let next_tick = (Instant::now() + Duration::from_millis(200)).min(until);
+        if wait_until(gate, next_tick) {
             return;
         }
     }

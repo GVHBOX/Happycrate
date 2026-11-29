@@ -48,11 +48,16 @@
       ? "animation:rowIn .3s var(--land) both " + Math.min(i, 10) * 28 + "ms;"
       : "";
 
-    var login = s.key !== "javdb" ? "" : s.signedIn
-      ? '<span class="source-login-state">已登录</span>'
-      : '<button class="btn btn-ghost source-login" type="button" data-javdb-login aria-label="登录 JavDB">登录</button>';
+    var action = "";
+    if (s.key === "javdb"){
+      action = s.signedIn
+        ? '<span class="source-login-state">已登录</span>'
+        : '<button class="btn btn-ghost source-login" type="button" data-javdb-login aria-label="登录 JavDB">登录</button>';
+    } else if (s.webview){
+      action = '<button class="btn btn-ghost source-login" type="button" data-verify-source="' + esc(s.key) + '" aria-label="验证 ' + esc(s.label) + '">验证</button>';
+    }
     var name = '<span class="name">' + esc(s.label) + '</span>';
-    if (login) name = '<span class="source-name">' + name + login + '</span>';
+    if (action) name = '<span class="source-name">' + name + action + '</span>';
 
     return '<div class="row' + (s.enabled ? "" : " off") + '" data-key="' + esc(s.key) + '" style="' + anim + '">' +
       '<span class="handle" data-drag="' + esc(s.key) + '">' + ICON.drag + '</span>' +
@@ -272,6 +277,23 @@
         api.javdbLogin().catch(function(error){
           M.toast(String(error), "err");
         }).finally(function(){ login.disabled = false; });
+        return;
+      }
+      var verify = e.target.closest("[data-verify-source]");
+      if (verify){
+        var vkey = verify.dataset.verifySource;
+        verify.disabled = true;
+        verify.textContent = "验证中";
+        api.verifySource(vkey).then(function(r){
+          if (r && r.ok) M.toast(r.message || "验证通过", "ok");
+          else if (r && r.cancelled) M.toast(r.message || "已取消");
+          else if (r && r.message) M.toast(r.message, "err");
+        }).catch(function(error){
+          M.toast(String(error && error.message ? error.message : error), "err");
+        }).finally(function(){
+          verify.disabled = false;
+          verify.textContent = "验证";
+        });
         return;
       }
       var sw = e.target.closest("[data-sw]");

@@ -4,8 +4,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use happycrate::model::{SourceError, SourceResult};
-use happycrate::sources::{batch_alive, cancel_batch, start_batch, Fetch, Req};
-use happycrate::web_fetch::{Driver, WebFetch};
+use happycrate::sources::{batch_alive, bt4g, btdig, cancel_batch, start_batch, Fetch, Req};
+use happycrate::web_fetch::{verify_url, ChallengeQueue, Driver, WebFetch};
 
 #[derive(Clone, Default)]
 struct MockStats {
@@ -249,4 +249,177 @@ fn challenge_flag_extends_fetch_timeout() {
         .fetch(Req::get("https://example.com/challenge").timeout(1))
         .expect("进入人机验证后不应被短超时掐断");
     assert_eq!(outcome, "<html>https://example.com/challenge</html>");
+}
+
+#[test]
+fn challenge_queue_single_window_and_advance() {
+    let mut queue = ChallengeQueue::new();
+    let now = Instant::now();
+    let dl_idle = now + Duration::from_secs(60);
+    let dl_open = now + Duration::from_secs(120);
+
+    let (prev, show) = queue.enqueue("bt4g", Some(1), dl_idle, false);
+    assert_eq!(prev, None);
+    assert!(!show);
+    assert_eq!(queue.visible_key(), None);
+    assert!(!queue.is_opened("bt4g"));
+    assert_eq!(queue.position("bt4g"), (1, 1));
+
+    let (prev, show) = queue.enqueue("btdig", Some(1), dl_idle, false);
+    assert_eq!(prev, None);
+    assert!(!show);
+    assert_eq!(queue.position("btdig"), (2, 2));
+    assert_eq!(queue.len(), 2);
+
+    let (prev, token, dl) = queue.open("bt4g", dl_open).expect("应能打开 bt4g");
+    assert_eq!(prev, None);
+    assert_eq!(token, Some(1));
+    assert_eq!(dl, dl_open);
+    assert!(queue.is_opened("bt4g"));
+    assert_eq!(queue.visible_key().as_deref(), Some("bt4g"));
+    assert_eq!(queue.max_deadline(), Some(dl_open));
+
+    let (prev, _, _) = queue.open("btdig", dl_open).expect("应能切到 btdig");
+    assert_eq!(prev.as_deref(), Some("bt4g"));
+    assert_eq!(queue.visible_key().as_deref(), Some("btdig"));
+
+    let (was_vis, next, removed) = queue.remove("btdig");
+    assert!(was_vis);
+    assert_eq!(next.as_deref(), Some("bt4g"));
+    assert!(removed.is_some());
+    assert_eq!(queue.visible_key(), None);
+    assert_eq!(queue.len(), 1);
+
+    let (was_vis, next, _) = queue.remove("bt4g");
+    assert!(!was_vis);
+    assert_eq!(next, None);
+    assert!(queue.is_empty());
+}
+
+#[test]
+fn verify_url_matches_webview_sources() {
+    assert_eq!(
+        verify_url("bt4g", "https://bt4gprx.com/").as_deref(),
+        Some("https://bt4gprx.com/search?q=ubuntu&orderby=seeders&p=1")
+    );
+    assert_eq!(
+        verify_url("btdig", "https://btdig.com").as_deref(),
+        Some("https://btdig.com/search?q=ubuntu")
+    );
+    assert_eq!(verify_url("apibay", "https://apibay.org"), None);
+}
+
+struct ScriptedFetch {
+    single: Vec<SourceResult<String>>,
+    batches: Vec<Vec<SourceResult<String>>>,
+    single_i: Mutex<usize>,
+    batch_i: Mutex<usize>,
+}
+
+impl Fetch for ScriptedFetch {
+    fn fetch(&self, _req: Req) -> SourceResult<String> {
+        let mut idx = self.single_i.lock().unwrap();
+        let out = self
+            .single
+            .get(*idx)
+            .cloned()
+            .unwrap_or(Err(SourceError::Cancelled));
+        *idx += 1;
+        out
+    }
+
+    fn fetch_many(&self, reqs: Vec<Req>) -> Vec<SourceResult<String>> {
+        let mut idx = self.batch_i.lock().unwrap();
+        let out = self
+            .batches
+            .get(*idx)
+            .cloned()
+            .unwrap_or_else(|| vec![Err(SourceError::Cancelled); reqs.len()]);
+        *idx += 1;
+        out
+    }
+}
+
+#[test]
+fn btdig_keeps_partial_items_on_cancel() {
+    let page1 = r#"<html><body><div class="one_result">
+        <div class="torrent_name"><a href="magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567">Ubuntu ISO</a></div>
+        <div class="torrent_size">1.5 GB</div>
+    </div></body></html>"#;
+    let fetcher = ScriptedFetch {
+        single: vec![Ok(page1.to_string())],
+        batches: vec![vec![
+            Err(SourceError::Cancelled),
+            Err(SourceError::Cancelled),
+            Err(SourceError::Cancelled),
+        ]],
+        single_i: Mutex::new(0),
+        batch_i: Mutex::new(0),
+    };
+    let items = btdig::search("https://btdig.com", "ubuntu", 1, &fetcher).expect("应保留已收结果");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].title, "Ubuntu ISO");
+}
+
+#[test]
+fn bt4g_keeps_partial_items_on_cancel() {
+    let list_html = r#"<html><body>
+        <div class="notion-list-item">
+            <a title="Ubuntu 24.04" href="/magnet/item1">Ubuntu 24.04</a>
+            <span>Total Size: 2.0 GB</span><span>Seeders: 50</span><span>Leechers: 5</span><span>Creation Time: 2026-01-01</span>
+        </div>
+        <div class="notion-list-item">
+            <a title="Ubuntu 22.04" href="/magnet/item2">Ubuntu 22.04</a>
+            <span>Total Size: 1.8 GB</span><span>Seeders: 30</span><span>Leechers: 3</span><span>Creation Time: 2025-01-01</span>
+        </div>
+    </body></html>"#;
+    let detail1 = "<html><body>magnet:?xt=urn:btih:abcdef0123456789abcdef0123456789abcdef01</body></html>";
+    let fetcher = ScriptedFetch {
+        single: vec![Ok(list_html.to_string())],
+        batches: vec![vec![Ok(detail1.to_string()), Err(SourceError::Cancelled)]],
+        single_i: Mutex::new(0),
+        batch_i: Mutex::new(0),
+    };
+    let items = bt4g::search("https://bt4gprx.com", "ubuntu", 1, &fetcher, 30).expect("应保留已收结果");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].title, "Ubuntu 24.04");
+}
+
+#[test]
+fn copied_file_roundtrip_and_lru_cap() {
+    let dir = std::env::temp_dir().join(format!("hc-copied-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("copied.json");
+
+    let empty = happycrate::config::load_copied_file(&path);
+    assert_eq!(empty["exists"], false);
+    assert_eq!(empty["marks"]["dim"], true);
+    assert_eq!(empty["marks"]["check"], true);
+    assert_eq!(empty["marks"]["pill"], true);
+
+    let mut raw: Vec<String> = (0..1005).map(|i| format!("HASH_{i:04}")).collect();
+    raw.push("hash_0005".to_string());
+    let marks = serde_json::json!({"dim": true, "check": false, "pill": true});
+    let err = happycrate::config::save_copied_file(&path, &marks, &raw);
+    assert!(err.is_empty(), "保存失败：{err}");
+
+    let loaded = happycrate::config::load_copied_file(&path);
+    assert_eq!(loaded["exists"], true);
+    assert_eq!(loaded["marks"]["dim"], true);
+    assert_eq!(loaded["marks"]["check"], false);
+    assert_eq!(loaded["marks"]["pill"], true);
+    let items = loaded["items"].as_array().unwrap();
+    assert_eq!(items.len(), happycrate::config::COPIED_MAX);
+    assert_eq!(items.last().unwrap().as_str().unwrap(), "hash_0005");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn clipboard_utf16_encoding_handles_ascii_cjk_and_emoji() {
+    let sample = "magnet:?xt=urn:btih:abc123\n中文测试🎬";
+    let wide = happycrate::clipboard::encode_utf16_nul(sample);
+    assert_eq!(*wide.last().unwrap(), 0);
+    let decoded = String::from_utf16(&wide[..wide.len() - 1]).unwrap();
+    assert_eq!(decoded, sample);
+    assert_eq!(happycrate::clipboard::encode_utf16_nul(""), vec![0u16]);
 }

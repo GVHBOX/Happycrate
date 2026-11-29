@@ -90,7 +90,7 @@
         if (e.button !== 0) return;
         justMarqueed = false;
         if (e.shiftKey || e.ctrlKey || e.metaKey) return;
-        if (e.target.closest(".fpanel, .fchev, button, a, input, textarea")) return;
+        if (e.target.closest(".fpanel, .fchev, .srow.text-mode .c-title, button, a, input, textarea")) return;
         var rect = rowsEl.getBoundingClientRect();
         if (e.clientX > rect.right - (rowsEl.offsetWidth - rowsEl.clientWidth)) return;
         rowsEl.classList.add("mq-ing");

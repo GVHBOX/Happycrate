@@ -18,6 +18,7 @@
         label: s.label || s.key || "",
         enabled: s.enabled !== false,
         signedIn: s.signed_in === true,
+        webview: s.webview === true,
         addr: s.addr || "",
         health: {
           ms: (s.health && s.health.ms) || 0,
@@ -56,7 +57,10 @@
   };
 
   window.__onCaptcha = function(d){
-    if (window.HC && HC.sfx) HC.sfx.play("captcha");
+    if (window.HC && HC.sfx){
+      if (!d || !d.state || d.state === "pending") HC.sfx.play("captcha");
+      else if (d.state === "passed") HC.sfx.play("captcha_done");
+    }
     if (sHooks.captcha && d) sHooks.captcha(d);
   };
 
@@ -94,6 +98,22 @@
 
     javdbLogin: function(){
       return invoke("javdb_login");
+    },
+
+    openChallenge: function(key){
+      return invoke("open_challenge", {key: key || ""});
+    },
+
+    reloadChallenge: function(key){
+      return invoke("reload_challenge", {key: key || ""});
+    },
+
+    dismissChallenge: function(key){
+      return invoke("dismiss_challenge", {key: key || ""});
+    },
+
+    verifySource: function(key){
+      return invoke("verify_source", {key: key || ""});
     },
 
     toggleSource: function(key, on){
@@ -175,6 +195,18 @@
 
     saveSettings: function(fields){
       return invoke("save_settings", {fields: fields || {}});
+    },
+
+    getCopiedState: function(){
+      return invoke("get_copied_state");
+    },
+
+    saveCopiedState: function(marks, items){
+      return invoke("save_copied_state", {marks: marks || {}, items: items || []});
+    },
+
+    copyText: function(text){
+      return invoke("copy_text", {text: String(text || "")});
     },
 
     openLogs: function(){

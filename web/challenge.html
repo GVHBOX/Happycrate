@@ -23,30 +23,49 @@ body{
 }
 .bar-dot{
   width:7px;height:7px;border-radius:999px;flex:none;
-  background:var(--brand);
-  box-shadow:0 0 0 3px var(--brand-light);
+  background:var(--warn);
+  box-shadow:0 0 0 3px var(--warn-soft);
 }
 .bar-title{
   font:600 12.5px/1 var(--font);color:var(--t1);
   letter-spacing:.2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
   pointer-events:none;
 }
-.bar-close{
-  width:38px;height:100%;flex:none;
+.bar-queue{
+  font:500 11px/1 var(--font-num);color:var(--t3);
+  padding:2px 6px;border-radius:999px;background:var(--shell);
+  font-variant-numeric:tabular-nums;flex:none;pointer-events:none;
+}
+.bar-time{
+  display:flex;align-items:center;padding:0 8px;flex:none;
+  font:500 11.5px/1 var(--font-num);color:var(--t3);
+  font-variant-numeric:tabular-nums;pointer-events:none;
+}
+.bar-btn,.bar-close{
+  width:34px;height:100%;flex:none;
   border:0;background:transparent;color:var(--t3);
   display:grid;place-items:center;cursor:default;
   transition:background .12s var(--e),color .12s var(--e);
 }
+.bar-btn:hover{background:var(--hover);color:var(--t1)}
+.bar-close{width:38px}
 .bar-close:hover{background:#E81123;color:#fff}
-.bar-close:focus-visible{outline:var(--focus-ring);outline-offset:-2px}
+.bar-btn:focus-visible,.bar-close:focus-visible{outline:var(--focus-ring);outline-offset:-2px}
 </style>
 </head>
 <body>
   <div class="bar-drag" data-tauri-drag-region>
     <span class="bar-dot" aria-hidden="true"></span>
     <span class="bar-title" id="chTitle"></span>
+    <span class="bar-queue" id="chQueue" hidden></span>
   </div>
-  <button class="bar-close" id="chClose" type="button" title="关闭">
+  <span class="bar-time" id="chTime" hidden></span>
+  <button class="bar-btn" id="chReload" type="button" title="刷新">
+    <svg width="12" height="12" viewBox="0 0 14 14" fill="none">
+      <path d="M11.6 7A4.6 4.6 0 1 1 10.2 3.7M11.6 2.2v2.7H8.9" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+  </button>
+  <button class="bar-close" id="chClose" type="button" title="跳过">
     <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
       <path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/>
     </svg>
@@ -56,7 +75,10 @@ body{
   var q = new URLSearchParams(location.search);
   var key = q.get("key") || "";
   var label = q.get("label") || key.toUpperCase();
-  document.getElementById("chTitle").textContent = label;
+  var titleEl = document.getElementById("chTitle");
+  var queueEl = document.getElementById("chQueue");
+  var timeEl = document.getElementById("chTime");
+  titleEl.textContent = label;
 
   function applyLook(theme, brand){
     var dark = theme === "dark";
@@ -67,15 +89,36 @@ body{
   window.__hcApplyLook = applyLook;
   applyLook(q.get("theme") || "", q.get("brand") || "");
 
-  function dismiss(){
-    var core = window.__TAURI__ && window.__TAURI__.core;
-    if (core && typeof core.invoke === "function") {
-      core.invoke("dismiss_challenge", { key: key });
+  function setMeta(meta){
+    if (!meta) return;
+    var total = Number(meta.total) || 0;
+    var pos = Number(meta.pos) || 0;
+    var left = Number(meta.left) || 0;
+    if (total > 1 && pos > 0){
+      queueEl.textContent = pos + "/" + total;
+      queueEl.hidden = false;
+    } else {
+      queueEl.hidden = true;
+    }
+    if (left > 0){
+      timeEl.textContent = left + "s";
+      timeEl.hidden = false;
+    } else {
+      timeEl.hidden = true;
     }
   }
-  document.getElementById("chClose").onclick = dismiss;
+  window.__hcSetMeta = setMeta;
+
+  function call(cmd){
+    var core = window.__TAURI__ && window.__TAURI__.core;
+    if (core && typeof core.invoke === "function") {
+      core.invoke(cmd, { key: key });
+    }
+  }
+  document.getElementById("chReload").onclick = function(){ call("reload_challenge"); };
+  document.getElementById("chClose").onclick = function(){ call("dismiss_challenge"); };
   window.addEventListener("keydown", function(e){
-    if (e.key === "Escape") dismiss();
+    if (e.key === "Escape") call("dismiss_challenge");
   });
 })();
 </script>

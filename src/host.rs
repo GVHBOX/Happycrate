@@ -1,9 +1,11 @@
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 use serde_json::Value;
 use tauri::Manager;
 
 use crate::api::Api;
+
+static COPIED_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
 pub struct AppState {
     pub api: Mutex<Api>,
@@ -19,11 +21,14 @@ impl AppState {
 #[tauri::command(async)]
 fn list_sources(state: tauri::State<AppState>) -> Vec<Value> {
     let mut rows = state.api().list_sources();
-    if let Some(row) = rows
-        .iter_mut()
-        .find(|row| row["key"] == crate::javdb_session::KEY)
-    {
-        row["signed_in"] = Value::Bool(crate::javdb_session::signed_in());
+    for row in rows.iter_mut() {
+        let key = row["key"].as_str().unwrap_or("").to_string();
+        if key == crate::javdb_session::KEY {
+            row["signed_in"] = Value::Bool(crate::javdb_session::signed_in());
+        }
+        if crate::sources::WEBVIEW_KEYS.contains(&key.as_str()) {
+            row["webview"] = Value::Bool(true);
+        }
     }
     rows
 }
@@ -84,6 +89,34 @@ fn set_auto_order(state: tauri::State<AppState>, on: bool) -> Value {
     let ok = api.set_auto_order(on);
     let reason = api.last_write_error.clone();
     save_result(ok, reason)
+}
+
+#[tauri::command(async)]
+fn get_copied_state() -> Value {
+    let _guard = COPIED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    crate::config::load_copied_file(&crate::paths::copied_path())
+}
+
+#[tauri::command(async)]
+fn save_copied_state(marks: Value, items: Vec<String>) -> Value {
+    let _guard = COPIED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let reason = crate::config::save_copied_file(&crate::paths::copied_path(), &marks, &items);
+    save_result(reason.is_empty(), reason)
+}
+
+#[tauri::command(async)]
+async fn copy_text(text: String) -> bool {
+    match tauri::async_runtime::spawn_blocking(move || crate::clipboard::write_text(&text)).await {
+        Ok(Ok(())) => true,
+        Ok(Err(error)) => {
+            crate::log::warning(crate::log::SHELL, &format!("写入剪贴板失败：{error}"));
+            false
+        }
+        Err(error) => {
+            crate::log::warning(crate::log::SHELL, &format!("写入剪贴板线程异常：{error}"));
+            false
+        }
+    }
 }
 
 #[tauri::command(async)]
@@ -260,8 +293,40 @@ fn win_close(window: tauri::Window) -> bool {
 }
 
 #[tauri::command]
+fn open_challenge(key: String) -> bool {
+    crate::web_fetch::open(&key)
+}
+
+#[tauri::command]
+fn reload_challenge(key: String) -> bool {
+    crate::web_fetch::reload(&key)
+}
+
+#[tauri::command]
 fn dismiss_challenge(key: String) -> bool {
     crate::web_fetch::dismiss(&key)
+}
+
+#[tauri::command(async)]
+async fn verify_source(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppState>,
+    key: String,
+) -> Result<Value, String> {
+    if window.label() != "main" {
+        return Err("请从数据源管理触发验证".to_string());
+    }
+    let base = {
+        let api = state.api();
+        let source = api
+            .config
+            .get(&key)
+            .ok_or_else(|| "找不到该数据源".to_string())?;
+        crate::api::base_of(&key, source["base"].as_str().unwrap_or(""))
+    };
+    tauri::async_runtime::spawn_blocking(move || crate::web_fetch::verify_source(&key, &base))
+        .await
+        .map_err(|err| err.to_string())
 }
 
 #[tauri::command]
@@ -347,6 +412,9 @@ pub fn run() {
             get_settings,
             default_settings,
             save_settings,
+            get_copied_state,
+            save_copied_state,
+            copy_text,
             reload_query_roles,
             selftest,
             app_info,
@@ -361,7 +429,10 @@ pub fn run() {
             win_min,
             win_max,
             win_close,
+            open_challenge,
+            reload_challenge,
             dismiss_challenge,
+            verify_source,
             set_window_tone,
         ])
         .on_window_event(|window, event| {
@@ -409,16 +480,16 @@ pub fn run() {
                     }
                 }));
             let captcha_handle = window.clone();
-            crate::web_fetch::on_challenge_surfaced(std::sync::Arc::new(move |token| {
+            crate::web_fetch::on_challenge_event(std::sync::Arc::new(move |ev| {
                 let payload = serde_json::json!({
-                    "token": token,
-                    "wait_ms": crate::web_fetch::CHALLENGE_TIMEOUT.as_millis() as u64,
+                    "token": ev.token,
+                    "key": ev.key,
+                    "state": ev.state,
+                    "wait_ms": ev.wait_ms,
                 });
-                let _ = captcha_handle.eval(format!("window.__onCaptcha && window.__onCaptcha({payload})"));
-            }));
-            let done_handle = window.clone();
-            crate::web_fetch::on_challenge_passed(std::sync::Arc::new(move || {
-                let _ = done_handle.eval("window.__onCaptchaDone && window.__onCaptchaDone()");
+                let _ = captcha_handle.eval(format!(
+                    "window.__onCaptcha && window.__onCaptcha({payload})"
+                ));
             }));
             let theme_app = app.handle().clone();
             crate::web_fetch::set_theme_provider(std::sync::Arc::new(move || {

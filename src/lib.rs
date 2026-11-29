@@ -1,5 +1,6 @@
 pub mod api;
 pub mod bencode;
+pub mod clipboard;
 pub mod config;
 pub mod core;
 pub mod downloaders;

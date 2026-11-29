@@ -439,5 +439,74 @@ impl Config {
         }
         removed
     }
+}
 
+pub const COPIED_VERSION: i64 = 1;
+pub const COPIED_MAX: usize = 1000;
+
+pub fn normalize_copied_marks(raw: &Value) -> Value {
+    let flag = |key: &str| {
+        raw.get(key)
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+    };
+    serde_json::json!({
+        "dim": flag("dim"),
+        "check": flag("check"),
+        "pill": flag("pill"),
+    })
+}
+
+pub fn normalize_copied_items(raw: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in raw {
+        let key = item.trim().to_lowercase();
+        if key.is_empty() {
+            continue;
+        }
+        if let Some(pos) = out.iter().position(|existing| existing == &key) {
+            out.remove(pos);
+        }
+        out.push(key);
+    }
+    if out.len() > COPIED_MAX {
+        out.drain(0..(out.len() - COPIED_MAX));
+    }
+    out
+}
+
+pub fn load_copied_file(path: &Path) -> Value {
+    let (data, missing, _) = load_json(path);
+    if missing || !data.is_object() {
+        return serde_json::json!({
+            "exists": false,
+            "marks": { "dim": true, "check": true, "pill": true },
+            "items": []
+        });
+    }
+    let marks = normalize_copied_marks(&data["marks"]);
+    let raw_items: Vec<String> = data
+        .get("items")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let items = normalize_copied_items(&raw_items);
+    serde_json::json!({
+        "exists": true,
+        "marks": marks,
+        "items": items
+    })
+}
+
+pub fn save_copied_file(path: &Path, marks: &Value, items: &[String]) -> String {
+    let doc = serde_json::json!({
+        "version": COPIED_VERSION,
+        "marks": normalize_copied_marks(marks),
+        "items": normalize_copied_items(items),
+    });
+    atomic_write_json(path, &doc)
 }

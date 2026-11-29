@@ -154,6 +154,10 @@ pub fn search<F: Fetch + Sync>(
                 }
                 Err(exc) => {
                     if matches!(exc, SourceError::Cancelled) {
+                        if !items.is_empty() {
+                            done = true;
+                            break;
+                        }
                         return Err(exc);
                     }
                     if last_error.is_none() {

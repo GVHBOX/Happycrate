@@ -132,14 +132,23 @@
     setTimeout(function(){ bd.remove(); }, 180);
   }
 
-  function copy(text){
-    if (!text) return Promise.resolve(false);
+  function browserCopy(text){
     if (navigator.clipboard && navigator.clipboard.writeText){
       return navigator.clipboard.writeText(text)
         .then(function(){ return true; })
         .catch(function(){ return fallbackCopy(text); });
     }
     return Promise.resolve(fallbackCopy(text));
+  }
+
+  function copy(text){
+    if (!text) return Promise.resolve(false);
+    if (HC.api && typeof HC.api.copyText === "function" && HC.api.isLive()){
+      return HC.api.copyText(text)
+        .then(function(ok){ return ok ? true : browserCopy(text); })
+        .catch(function(){ return browserCopy(text); });
+    }
+    return browserCopy(text);
   }
 
   function fallbackCopy(text){

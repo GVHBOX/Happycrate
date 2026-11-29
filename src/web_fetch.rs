@@ -45,19 +45,19 @@ const WAIT_GRACE: Duration = Duration::from_millis(600);
 const EVAL_TIMEOUT: Duration = Duration::from_secs(10);
 const WINDOW_CREATE_TIMEOUT: Duration = Duration::from_secs(12);
 const DEFAULT_TIMEOUT_SECS: u64 = 30;
+pub const CHALLENGE_GRACE: Duration = Duration::from_millis(2500);
+pub const CHALLENGE_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 pub const CHALLENGE_TIMEOUT: Duration = Duration::from_secs(120);
 const BATCH_GROUP: usize = 10;
 const BATCH_ITEM_TIMEOUT_MS: u64 = 8000;
 
-const FLOAT_W: f64 = 460.0;
-const FLOAT_H: f64 = 300.0;
+const FLOAT_W: f64 = 380.0;
+const FLOAT_H: f64 = 196.0;
 const BAR_H: f64 = 38.0;
-const FLOAT_MIN_W: f64 = 360.0;
-const FLOAT_MIN_H: f64 = 220.0;
-const FLOAT_MAX_W: f64 = 560.0;
-const FLOAT_MAX_H: f64 = 720.0;
-const STAGGER_X: i32 = 46;
-const STAGGER_Y: i32 = 38;
+const FLOAT_MIN_W: f64 = 340.0;
+const FLOAT_MIN_H: f64 = 160.0;
+const FLOAT_MAX_W: f64 = 540.0;
+const FLOAT_MAX_H: f64 = 690.0;
 
 const STATUS_SCRIPT: &str = r##"
 (function () {
@@ -81,12 +81,19 @@ const STATUS_SCRIPT: &str = r##"
         if (fs.display === "none" || fs.visibility === "hidden") continue;
         var r = f.getBoundingClientRect();
         if (r.width > 10 && r.height > 10 && r.left > -500 && r.top > -500) {
-          var isPop = !!f.closest(".__hc_popup");
-          needW = Math.max(needW, Math.ceil(r.width + (isPop ? 48 : 36)));
-          needH = Math.max(needH, Math.ceil(r.height + (isPop ? 36 : 72)));
+          var isPop = !!f.closest(".__hc_popup")
+            || (f.matches("iframe[src*='bframe'],iframe[title*='challenge'],iframe[src*='hcaptcha.com'][src*='challenge']")
+                && r.width > 120 && r.height > 80);
+          if (isPop) {
+            needW = Math.max(needW, Math.max(436, Math.ceil(r.width + 36)));
+            needH = Math.max(needH, Math.max(618, Math.ceil(r.height + 28)));
+          } else {
+            needW = Math.max(needW, Math.ceil(r.width + 32));
+            needH = Math.max(needH, Math.ceil(r.height + 40));
+          }
         }
       }
-      if (document.getElementById("__hc_ch_style") && document.body && !document.querySelector(".__hc_popup")) {
+      if (document.getElementById("__hc_ch_style") && document.body && !document.querySelector(".__hc_popup") && !document.body.classList.contains("__hc_isolated")) {
         needH = Math.max(needH, Math.ceil(document.body.scrollHeight));
       }
     }
@@ -147,22 +154,162 @@ const BATCH_POLL_SCRIPT: &str = "window.__hc_r && window.__hc_r.items ? window._
 
 const BATCH_CLEAR: &str = "window.__hc_r = null";
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChallengeEvent {
+    pub token: Option<i64>,
+    pub key: String,
+    pub state: &'static str,
+    pub wait_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueuedChallenge {
+    pub key: String,
+    pub token: Option<i64>,
+    pub deadline: Instant,
+    pub opened: bool,
+}
+
+#[derive(Default)]
+pub struct ChallengeQueue {
+    items: Vec<QueuedChallenge>,
+    visible: Option<String>,
+}
+
+impl ChallengeQueue {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn enqueue(
+        &mut self,
+        key: &str,
+        token: Option<i64>,
+        deadline: Instant,
+        open_now: bool,
+    ) -> (Option<String>, bool) {
+        if let Some(item) = self.items.iter_mut().find(|item| item.key == key) {
+            item.token = token;
+            item.deadline = item.deadline.max(deadline);
+            if open_now {
+                item.opened = true;
+            }
+        } else {
+            self.items.push(QueuedChallenge {
+                key: key.to_string(),
+                token,
+                deadline,
+                opened: open_now,
+            });
+        }
+        if !open_now {
+            return (None, false);
+        }
+        let prev = self
+            .visible
+            .replace(key.to_string())
+            .filter(|old| old != key);
+        (prev, true)
+    }
+
+    pub fn open(&mut self, key: &str, new_deadline: Instant) -> Option<(Option<String>, Option<i64>, Instant)> {
+        let item = self.items.iter_mut().find(|item| item.key == key)?;
+        item.opened = true;
+        item.deadline = item.deadline.max(new_deadline);
+        let token = item.token;
+        let deadline = item.deadline;
+        let prev = self
+            .visible
+            .replace(key.to_string())
+            .filter(|old| old != key);
+        Some((prev, token, deadline))
+    }
+
+    pub fn remove(&mut self, key: &str) -> (bool, Option<String>, Option<QueuedChallenge>) {
+        let removed = self
+            .items
+            .iter()
+            .position(|item| item.key == key)
+            .map(|idx| self.items.remove(idx));
+        let was_visible = self.visible.as_deref() == Some(key);
+        if was_visible {
+            self.visible = None;
+        }
+        let next = if was_visible {
+            self.items.first().map(|item| item.key.clone())
+        } else {
+            None
+        };
+        (was_visible, next, removed)
+    }
+
+    pub fn position(&self, key: &str) -> (usize, usize) {
+        let total = self.items.len();
+        let pos = self
+            .items
+            .iter()
+            .position(|item| item.key == key)
+            .map(|idx| idx + 1)
+            .unwrap_or(0);
+        (pos, total)
+    }
+
+    pub fn visible_key(&self) -> Option<String> {
+        self.visible.clone()
+    }
+
+    pub fn is_opened(&self, key: &str) -> bool {
+        self.items
+            .iter()
+            .find(|item| item.key == key)
+            .is_some_and(|item| item.opened)
+    }
+
+    pub fn deadline_of(&self, key: &str) -> Option<Instant> {
+        self.items
+            .iter()
+            .find(|item| item.key == key)
+            .map(|item| item.deadline)
+    }
+
+    pub fn max_deadline(&self) -> Option<Instant> {
+        self.items.iter().map(|item| item.deadline).max()
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.items.clear();
+        self.visible = None;
+    }
+}
+
 type ThemeProvider = Arc<dyn Fn() -> (String, String) + Send + Sync>;
-type ChallengeHook = Arc<dyn Fn(Option<i64>) + Send + Sync>;
+type ChallengeHook = Arc<dyn Fn(ChallengeEvent) + Send + Sync>;
+type DeadlineProvider = Arc<dyn Fn() -> Option<Instant> + Send + Sync>;
 
 static CHALLENGE_HOOK: OnceLock<ChallengeHook> = OnceLock::new();
-static CHALLENGE_DONE_HOOK: OnceLock<Arc<dyn Fn() + Send + Sync>> = OnceLock::new();
 static THEME_PROVIDER: OnceLock<ThemeProvider> = OnceLock::new();
 static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
 static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 static ACTIVE_CHALLENGES: AtomicUsize = AtomicUsize::new(0);
-static SURFACED: LazyLock<Mutex<Vec<String>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+static QUEUE: LazyLock<Mutex<ChallengeQueue>> = LazyLock::new(|| Mutex::new(ChallengeQueue::new()));
 static SLOTS: LazyLock<Mutex<HashMap<String, Arc<SlotState>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 struct SlotState {
     dismissed: AtomicBool,
     challenged: Arc<AtomicBool>,
+    force_surface: AtomicBool,
+    verifying: AtomicBool,
+    challenge_deadline: Mutex<Option<Instant>>,
+    last_url: Mutex<Option<tauri::Url>>,
     committed_url: Mutex<Option<tauri::Url>>,
 }
 
@@ -171,8 +318,26 @@ impl SlotState {
         SlotState {
             dismissed: AtomicBool::new(false),
             challenged: Arc::new(AtomicBool::new(false)),
+            force_surface: AtomicBool::new(false),
+            verifying: AtomicBool::new(false),
+            challenge_deadline: Mutex::new(None),
+            last_url: Mutex::new(None),
             committed_url: Mutex::new(None),
         }
+    }
+
+    fn set_challenge_deadline(&self, deadline: Option<Instant>) {
+        *self
+            .challenge_deadline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = deadline;
+    }
+
+    fn challenge_deadline(&self) -> Option<Instant> {
+        *self
+            .challenge_deadline
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     fn enter_challenge(&self) -> ChallengeGuard {
@@ -200,8 +365,34 @@ impl Drop for ChallengeGuard {
     }
 }
 
+struct VerifyGuard {
+    slot: Arc<SlotState>,
+}
+
+impl Drop for VerifyGuard {
+    fn drop(&mut self) {
+        self.slot.force_surface.store(false, Ordering::SeqCst);
+        self.slot.verifying.store(false, Ordering::SeqCst);
+    }
+}
+
 pub fn has_active_challenge() -> bool {
     ACTIVE_CHALLENGES.load(Ordering::SeqCst) > 0
+}
+
+pub fn challenge_hold_until() -> Option<Instant> {
+    let queue_until = QUEUE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .max_deadline();
+    if queue_until.is_some() {
+        return queue_until;
+    }
+    if has_active_challenge() {
+        Some(Instant::now() + CHALLENGE_TIMEOUT)
+    } else {
+        None
+    }
 }
 
 fn slot_for(key: &str) -> Arc<SlotState> {
@@ -216,12 +407,19 @@ fn is_shutting_down() -> bool {
     SHUTTING_DOWN.load(Ordering::SeqCst)
 }
 
-pub fn on_challenge_surfaced(hook: ChallengeHook) {
+pub fn on_challenge_event(hook: ChallengeHook) {
     let _ = CHALLENGE_HOOK.set(hook);
 }
 
-pub fn on_challenge_passed(hook: Arc<dyn Fn() + Send + Sync>) {
-    let _ = CHALLENGE_DONE_HOOK.set(hook);
+fn emit_challenge(token: Option<i64>, key: &str, state: &'static str, wait_ms: u64) {
+    if let Some(hook) = CHALLENGE_HOOK.get() {
+        hook(ChallengeEvent {
+            token,
+            key: key.to_string(),
+            state,
+            wait_ms,
+        });
+    }
 }
 
 pub fn set_theme_provider(provider: ThemeProvider) {
@@ -243,16 +441,14 @@ fn bg_color(theme: &str) -> Color {
     }
 }
 
-fn invoke_hook(cell: &OnceLock<Arc<dyn Fn() + Send + Sync>>) {
-    if let Some(hook) = cell.get() {
-        hook();
-    }
-}
-
 pub trait Driver: Send + Sync {
     fn load(&self, url: &str, deadline: Instant, batch: Option<i64>) -> SourceResult<String>;
 
     fn challenge_flag(&self) -> Option<Arc<AtomicBool>> {
+        None
+    }
+
+    fn challenge_deadline_fn(&self) -> Option<DeadlineProvider> {
         None
     }
 
@@ -292,6 +488,7 @@ pub struct WebFetch {
     tx: Sender<Job>,
     closed: Arc<AtomicBool>,
     challenge_flag: Option<Arc<AtomicBool>>,
+    challenge_deadline_fn: Option<DeadlineProvider>,
 }
 
 impl WebFetch {
@@ -299,12 +496,14 @@ impl WebFetch {
         let (tx, rx) = channel();
         let closed = Arc::new(AtomicBool::new(false));
         let challenge_flag = driver.challenge_flag();
+        let challenge_deadline_fn = driver.challenge_deadline_fn();
         let worker_closed = closed.clone();
         thread::spawn(move || worker_loop(driver, rx, worker_closed));
         WebFetch {
             tx,
             closed,
             challenge_flag,
+            challenge_deadline_fn,
         }
     }
 
@@ -323,6 +522,7 @@ fn wait_reply<T>(
     batch: Option<i64>,
     closed: &AtomicBool,
     challenge_flag: Option<&AtomicBool>,
+    challenge_deadline_fn: Option<&DeadlineProvider>,
 ) -> Result<T, SourceError> {
     let mut give_up = deadline + WAIT_GRACE;
     let mut extended = false;
@@ -338,6 +538,11 @@ fn wait_reply<T>(
         match rx.recv_timeout(POLL_SLICE) {
             Ok(result) => return Ok(result),
             Err(RecvTimeoutError::Timeout) => {
+                if let Some(provider) = challenge_deadline_fn {
+                    if let Some(cd) = provider() {
+                        give_up = give_up.max(cd + WAIT_GRACE);
+                    }
+                }
                 if !extended && challenge_flag.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
                     extended = true;
                     give_up = give_up.max(Instant::now() + CHALLENGE_TIMEOUT + WAIT_GRACE);
@@ -387,6 +592,7 @@ impl Fetch for WebFetch {
             req.batch,
             &self.closed,
             self.challenge_flag.as_deref(),
+            self.challenge_deadline_fn.as_ref(),
         ) {
             Ok(result) => result,
             Err(error) => Err(error),
@@ -431,6 +637,7 @@ impl Fetch for WebFetch {
             batch,
             &self.closed,
             self.challenge_flag.as_deref(),
+            self.challenge_deadline_fn.as_ref(),
         ) {
             Ok(results) => results,
             Err(error) => (0..count).map(|_| Err(error.clone())).collect(),
@@ -533,7 +740,10 @@ impl WindowDriver {
     fn clear_window(&self) {
         *self.handles.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.set_origin(None);
-        remove_surfaced(&self.key);
+        let _ = QUEUE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.key);
     }
 
     fn handles(&self) -> SourceResult<WindowHandles> {
@@ -550,7 +760,10 @@ impl WindowDriver {
                 }
                 *guard = None;
                 self.set_origin(None);
-                remove_surfaced(&self.key);
+                let _ = QUEUE
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&self.key);
             }
         }
         let created = self.create()?;
@@ -708,20 +921,6 @@ fn build_challenge_window(
     })
 }
 
-fn push_surfaced(key: &str) -> usize {
-    let mut guard = SURFACED.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(idx) = guard.iter().position(|item| item == key) {
-        return idx;
-    }
-    guard.push(key.to_string());
-    guard.len() - 1
-}
-
-fn remove_surfaced(key: &str) {
-    let mut guard = SURFACED.lock().unwrap_or_else(|e| e.into_inner());
-    guard.retain(|item| item != key);
-}
-
 fn target_dimensions(need_w: f64, need_h: f64) -> (f64, f64) {
     let w = if need_w > FLOAT_W {
         need_w.clamp(FLOAT_W, FLOAT_MAX_W)
@@ -729,14 +928,14 @@ fn target_dimensions(need_w: f64, need_h: f64) -> (f64, f64) {
         FLOAT_W
     };
     let h = if need_h > FLOAT_H - BAR_H {
-        (need_h + BAR_H + 12.0).clamp(FLOAT_H, FLOAT_MAX_H)
+        (need_h + BAR_H + 16.0).clamp(FLOAT_H, FLOAT_MAX_H)
     } else {
         FLOAT_H
     };
     (w, h)
 }
 
-fn place_window(app: &AppHandle, win: &Window, w: f64, h: f64, slot_idx: usize) {
+fn place_window(app: &AppHandle, win: &Window, w: f64, h: f64) {
     let scale = win.scale_factor().unwrap_or(1.0);
     let win_w = (w * scale).round() as i32;
     let win_h = (h * scale).round() as i32;
@@ -769,13 +968,6 @@ fn place_window(app: &AppHandle, win: &Window, w: f64, h: f64, slot_idx: usize) 
         }
     }
 
-    if slot_idx > 0 {
-        let step_x = (f64::from(STAGGER_X) * scale).round() as i32;
-        let step_y = (f64::from(STAGGER_Y) * scale).round() as i32;
-        x += step_x * slot_idx as i32;
-        y += step_y * slot_idx as i32;
-    }
-
     if let Some(mon) = monitor.as_ref() {
         let wa = mon.work_area();
         let max_x = (wa.position.x + wa.size.width as i32 - win_w).max(wa.position.x);
@@ -791,6 +983,15 @@ fn apply_look_script(theme: &str, brand: &str) -> String {
     let t = serde_json::to_string(theme).unwrap_or_else(|_| "\"light\"".to_string());
     let b = serde_json::to_string(brand).unwrap_or_else(|_| "\"\"".to_string());
     format!("window.__hcApplyLook && window.__hcApplyLook({t}, {b});")
+}
+
+fn bar_meta_script(pos: usize, total: usize, left_secs: u64) -> String {
+    let payload = serde_json::json!({
+        "pos": pos,
+        "total": total,
+        "left": left_secs,
+    });
+    format!("window.__hcSetMeta && window.__hcSetMeta({payload});")
 }
 
 fn challenge_style_script(dark: bool) -> String {
@@ -813,20 +1014,22 @@ fn challenge_style_script(dark: bool) -> String {
             "0 12px 32px rgba(13,13,31,.14)",
         )
     };
-    let css = r##"html{margin:0!important;padding:0!important;min-height:100%!important;width:100%!important;background:__BG__!important;display:flex!important;flex-direction:column!important;justify-content:center!important;align-items:stretch!important;overflow-x:auto!important;overflow-y:auto!important;border-left:1px solid __BORDER__!important;border-right:1px solid __BORDER__!important;border-bottom:1px solid __BORDER__!important;box-sizing:border-box!important;}
+    let css = r##"html{margin:0!important;padding:0!important;height:100%!important;width:100%!important;background:__BG__!important;overflow:auto!important;display:flex!important;flex-direction:column!important;justify-content:safe center!important;align-items:safe center!important;border-left:1px solid __BORDER__!important;border-right:1px solid __BORDER__!important;border-bottom:1px solid __BORDER__!important;box-sizing:border-box!important;}
 html::-webkit-scrollbar,body::-webkit-scrollbar{width:6px;height:6px;}
 html::-webkit-scrollbar-thumb,body::-webkit-scrollbar-thumb{background:__THUMB__;border-radius:3px;}
 html::-webkit-scrollbar-track,body::-webkit-scrollbar-track{background:transparent;}
-body{margin:0 auto!important;padding:16px 18px!important;min-height:0!important;height:auto!important;width:100%!important;max-width:100%!important;background:__BG__!important;color:__FG__!important;box-sizing:border-box!important;display:flex!important;flex-direction:column!important;align-items:center!important;text-align:center!important;font-family:"Noto Sans SC","Microsoft YaHei UI",-apple-system,sans-serif!important;}
-body *:not(.__hc_popup):not(.__hc_popup *):not(.__hc_backdrop):not(iframe):not(.g-recaptcha):not(.g-recaptcha *):not(#g-recaptcha):not(#g-recaptcha *):not(.h-captcha):not(.h-captcha *):not(.cf-turnstile):not(.cf-turnstile *){max-width:100%!important;min-width:0!important;box-sizing:border-box!important;}
-body>div:not(.__hc_popup):not(.__hc_backdrop):not(.__hc_clutter):not(.footer):not([style*="z-index"]),body>form,body>center,body>main,.main-wrapper,main,#main,.container,.wrapper,#cf-wrapper,#cf-error-details,#cf-wrapper div:not(.__hc_popup):not(.__hc_popup *):not(.__hc_clutter):not(.g-recaptcha):not(.g-recaptcha *):not(#g-recaptcha):not(#g-recaptcha *):not(.h-captcha):not(.h-captcha *):not(.cf-turnstile):not(.cf-turnstile *),.cf-wrapper,.cf-section:not(.__hc_clutter),.cf-columns,.cf-column:not(.__hc_clutter),.w-240,header,section:not(.__hc_clutter),section>div:not(.__hc_clutter):not(.g-recaptcha):not(#g-recaptcha):not(.h-captcha):not(.cf-turnstile),table,tbody,tr,th,td,center,article{margin:0 auto!important;padding:0!important;min-height:0!important;height:auto!important;width:100%!important;max-width:100%!important;float:none!important;position:static!important;background:transparent!important;border:0!important;box-shadow:none!important;display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;text-align:center!important;}
-.main-content{margin:0 auto!important;padding:0!important;width:100%!important;max-width:100%!important;background:transparent!important;border:0!important;box-shadow:none!important;display:flex!important;flex-direction:column!important;align-items:center!important;text-align:center!important;}
-h1,h2,h3,.h1,#cf-wrapper h1,#cf-wrapper h2,#cf-wrapper .cf-subheadline,header h1,header span,header p{margin:0 0 8px!important;padding:0!important;font-size:15px!important;line-height:1.45!important;font-weight:600!important;color:__FG__!important;white-space:normal!important;word-break:break-word!important;max-width:100%!important;width:auto!important;}
-p,.core-msg,#cf-wrapper p{margin:0 0 10px!important;padding:0!important;font-size:12.5px!important;line-height:1.45!important;color:__MUTED__!important;white-space:normal!important;word-break:break-word!important;max-width:100%!important;}
-hr,#cf-wrapper .cf-screenshot-container,#cf-wrapper [class*="screenshot"],#cf-wrapper [class*="captcha-info"],#cf-wrapper .cf-error-footer,.cf-screenshot-container,[class*="screenshot"],[class*="captcha-info"],.cf-error-footer,#cf-please-wait,.footer,footer,#cf-wrapper .__hc_clutter,.__hc_clutter{display:none!important;}
-#challenge-stage,#challenge-running,.cf-browser-verification,#cf-challenge-running,#challenge-form,#g-recaptcha,.g-recaptcha,.h-captcha,.cf-turnstile,form{margin:8px auto!important;width:auto!important;max-width:100%!important;display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;}
-.__hc_backdrop{position:fixed!important;inset:0!important;top:0!important;left:0!important;width:100%!important;height:100%!important;background:__BG__!important;opacity:.98!important;z-index:1999999998!important;border-left:1px solid __BORDER__!important;border-right:1px solid __BORDER__!important;border-bottom:1px solid __BORDER__!important;box-sizing:border-box!important;}
-.__hc_popup{position:fixed!important;top:50%!important;left:50%!important;right:auto!important;bottom:auto!important;transform:translate(-50%,-50%)!important;margin:0!important;z-index:2000000000!important;border:1px solid __BORDER__!important;border-radius:10px!important;overflow:hidden!important;box-shadow:__SHADOW__!important;background:#fff!important;}
+body{margin:0!important;padding:16px!important;min-height:0!important;height:auto!important;width:100%!important;max-width:100%!important;overflow:visible!important;background:__BG__!important;color:__FG__!important;box-sizing:border-box!important;display:flex!important;flex-direction:column!important;align-items:safe center!important;justify-content:safe center!important;text-align:center!important;font-family:"Noto Sans SC","Microsoft YaHei UI",-apple-system,sans-serif!important;}
+body.__hc_cf_only h1,body.__hc_cf_only h2,body.__hc_cf_only .h1,body.__hc_cf_only .h2,body.__hc_cf_only .zone-name-title,body.__hc_cf_only .spacer-bottom,body.__hc_cf_only .footer,body.__hc_cf_only footer,body.__hc_cf_only .ray-id,body.__hc_cf_only .cf-error-footer,body.__hc_cf_only .diagnostic-wrapper{display:none!important;}
+body.__hc_cf_only .main-wrapper,body.__hc_cf_only .main-content{margin:0 auto!important;padding:0!important;min-height:0!important;height:auto!important;width:auto!important;max-width:100%!important;min-width:0!important;display:flex!important;flex-direction:column!important;align-items:safe center!important;justify-content:safe center!important;}
+.__hc_hide,#cf-wrapper .__hc_hide{display:none!important;}
+.__hc_keep_wrap,#cf-wrapper .__hc_keep_wrap{margin:0 auto!important;padding:0!important;min-height:0!important;height:auto!important;width:auto!important;max-width:100%!important;min-width:0!important;float:none!important;position:static!important;transform:none!important;background:transparent!important;border:0!important;box-shadow:none!important;display:flex!important;flex-direction:column!important;align-items:safe center!important;justify-content:safe center!important;}
+body.__hc_has_popup > :not(.__hc_popup):not(.__hc_backdrop){visibility:hidden!important;}
+.__hc_backdrop{position:fixed!important;inset:0!important;background:__BG__!important;opacity:.98!important;z-index:1999999998!important;border-left:1px solid __BORDER__!important;border-right:1px solid __BORDER__!important;border-bottom:1px solid __BORDER__!important;box-sizing:border-box!important;}
+.__hc_popup{position:fixed!important;top:50%!important;left:50%!important;right:auto!important;bottom:auto!important;transform:translate(-50%,-50%)!important;margin:0!important;padding:0!important;width:auto!important;height:auto!important;max-width:calc(100vw - 16px)!important;max-height:calc(100vh - 16px)!important;z-index:2000000000!important;border:1px solid __BORDER__!important;border-radius:10px!important;overflow:auto!important;box-shadow:__SHADOW__!important;background:#fff!important;}
+.__hc_popup_body{position:static!important;top:auto!important;left:auto!important;right:auto!important;bottom:auto!important;margin:0!important;padding:0!important;width:auto!important;height:auto!important;max-width:none!important;max-height:none!important;min-width:0!important;min-height:0!important;overflow:visible!important;transform:none!important;}
+.__hc_popup iframe{display:block!important;max-width:none!important;max-height:none!important;}
+.__hc_popup iframe[src*='bframe'],.__hc_popup iframe[title*='challenge']{width:400px!important;height:590px!important;min-width:400px!important;min-height:590px!important;}
+.__hc_popup iframe[src*='hcaptcha.com'][src*='challenge']{width:400px!important;height:600px!important;min-width:400px!important;min-height:600px!important;}
 .__hc_arrow{display:none!important;}"##
         .replace("__BG__", bg)
         .replace("__FG__", fg)
@@ -858,64 +1061,48 @@ if(!ok&&typeof CSSStyleSheet==='function'&&document.adoptedStyleSheets){
     }
   }catch(e){}
 }
-if(window._cf_chl_opt)return;
 function setCls(el,c,on){
-  if(el.classList.contains(c)!==!!on)el.classList.toggle(c,!!on);
+  if(el&&el.classList&&el.classList.contains(c)!==!!on)el.classList.toggle(c,!!on);
 }
-function setImp(el,k,v){
-  if(el.style.getPropertyValue(k)!==v||el.style.getPropertyPriority(k)!=='important'){
-    el.style.setProperty(k,v,'important');
-  }
+if(window._cf_chl_opt){
+  setCls(document.body,'__hc_cf_only',true);
+  setCls(document.body,'__hc_isolated',true);
+  return;
 }
-var widgets=document.querySelectorAll('.g-recaptcha,#g-recaptcha,.h-captcha,.cf-turnstile,#challenge-stage,#challenge-running,iframe[src*="recaptcha"],iframe[src*="hcaptcha"],iframe[src*="challenges.cloudflare.com"]');
-for(var wi=0;wi<widgets.length;wi++){
-  var anchor=widgets[wi].closest('.g-recaptcha,#g-recaptcha,.h-captcha,.cf-turnstile,#challenge-stage,#challenge-running')||widgets[wi];
-  if(anchor.closest('.__hc_popup'))continue;
-  var p=anchor.parentElement;
-  while(p&&p!==document.body&&p!==document.documentElement){
-    if(!p.classList.contains('__hc_popup')){
-      setImp(p,'width','100%');
-      setImp(p,'max-width','100%');
-      setImp(p,'min-width','0');
-      setImp(p,'margin-left','auto');
-      setImp(p,'margin-right','auto');
-      setImp(p,'padding-left','0');
-      setImp(p,'padding-right','0');
-      setImp(p,'float','none');
-      setImp(p,'transform','none');
-      setImp(p,'display','flex');
-      setImp(p,'flex-direction','column');
-      setImp(p,'align-items','center');
-      var kids=p.children;
+var anchor=null;
+var cands=document.querySelectorAll('.g-recaptcha,#g-recaptcha,.h-captcha,.cf-turnstile,#challenge-stage,#challenge-running,iframe[src*="recaptcha/api2/anchor"],iframe[src*="recaptcha/enterprise/anchor"],iframe[src*="hcaptcha.com"][src*="checkbox"],iframe[src*="challenges.cloudflare.com"]');
+for(var ci=0;ci<cands.length;ci++){
+  if(!cands[ci].closest('.__hc_popup')){anchor=cands[ci];break;}
+}
+if(anchor){
+  anchor=anchor.closest('.g-recaptcha,#g-recaptcha,.h-captcha,.cf-turnstile,#challenge-stage,#challenge-running')||anchor;
+  var cur=anchor;
+  while(cur&&cur!==document.body&&cur!==document.documentElement){
+    var par=cur.parentElement;
+    if(cur!==anchor){
+      setCls(cur,'__hc_keep_wrap',true);
+      setCls(cur,'__hc_hide',false);
+    }
+    if(par){
+      var kids=par.children;
       for(var ki=0;ki<kids.length;ki++){
         var sib=kids[ki];
-        if(sib===anchor||sib.contains(anchor))continue;
-        if(sib.tagName==='HEADER'||sib.querySelector('header,iframe,form,input,button,h1,.g-recaptcha,#g-recaptcha,.h-captcha,.cf-turnstile,#challenge-stage,#challenge-running,.__hc_popup'))continue;
-        var stxt=(sib.textContent||'').toLowerCase();
-        var sr=sib.getBoundingClientRect();
-        var ssvg=sib.querySelector('svg');
-        var sbig=ssvg&&ssvg.getBoundingClientRect().width>48;
-        if(sbig||/^\s*$/.test(stxt)&&sr.height>40||/why do i have to complete|what can i do to prevent|cloudflare ray id|performance & security by/.test(stxt)){
-          setCls(sib,'__hc_clutter',true);
-          setImp(sib,'display','none');
-        }
+        if(sib===cur)continue;
+        var tag=sib.tagName;
+        if(tag==='SCRIPT'||tag==='STYLE'||tag==='LINK'||tag==='META'||tag==='NOSCRIPT')continue;
+        if(tag==='INPUT'&&sib.type==='hidden')continue;
+        if(par.tagName==='FORM'&&(tag==='BUTTON'||(tag==='INPUT'&&(sib.type==='submit'||sib.type==='button'))))continue;
+        if(tag==='IFRAME'||sib.querySelector('iframe'))continue;
+        if(sib.classList.contains('__hc_popup')||sib.classList.contains('__hc_backdrop'))continue;
+        var sst=getComputedStyle(sib);
+        var sz=parseInt(sst.zIndex||'0',10);
+        if((sst.position==='fixed'||sst.position==='absolute')&&sz>=100000)continue;
+        setCls(sib,'__hc_hide',true);
       }
     }
-    p=p.parentElement;
+    cur=par;
   }
-}
-var blocks=document.querySelectorAll('#cf-wrapper section,#cf-wrapper div,section>div,main>div,.cf-column,[class*="column"]');
-for(var j=0;j<blocks.length;j++){
-  var blk=blocks[j];
-  if(blk.id==='cf-wrapper'||blk.id==='cf-error-details'||blk.querySelector('header,iframe,form,input,button,.g-recaptcha,#g-recaptcha,.h-captcha,.cf-turnstile,#challenge-stage,#challenge-running,.__hc_popup'))continue;
-  var txt=(blk.textContent||'').toLowerCase();
-  var r=blk.getBoundingClientRect();
-  var bigSvg=blk.querySelector('svg');
-  var svgBig=bigSvg&&bigSvg.getBoundingClientRect().width>48;
-  if(svgBig||(/^\s*$/.test(txt)&&r.height>40)||/why do i have to complete|what can i do to prevent|cloudflare ray id|performance & security by/.test(txt)){
-    setCls(blk,'__hc_clutter',true);
-    setImp(blk,'display','none');
-  }
+  setCls(document.body,'__hc_isolated',true);
 }
 var divs=document.querySelectorAll('body>div');
 var hasPopup=false;
@@ -923,15 +1110,17 @@ for(var i=0;i<divs.length;i++){
   var el=divs[i];
   var big=el.querySelector("iframe[src*='bframe'],iframe[title*='challenge'],iframe[src*='hcaptcha.com'][src*='challenge']");
   if(big){
+    setCls(el,'__hc_hide',false);
     var cs=getComputedStyle(el);
     var r=big.getBoundingClientRect();
-    var open=cs.display!=='none'&&cs.visibility!=='hidden'&&r.height>150&&r.width>150&&r.top>-500&&r.left>-500;
+    var open=cs.display!=='none'&&cs.visibility!=='hidden'&&r.height>80&&r.width>120&&r.top>-500&&r.left>-500;
     setCls(el,'__hc_popup',open);
     if(open)hasPopup=true;
     for(var k=0;k<el.children.length;k++){
       var ch=el.children[k];
-      var kc=getComputedStyle(ch);
-      setCls(ch,'__hc_arrow',open&&!ch.querySelector('iframe')&&(ch.offsetWidth<=24||kc.pointerEvents==='none'));
+      var hasFrame=ch.tagName==='IFRAME'||!!ch.querySelector('iframe');
+      setCls(ch,'__hc_arrow',open&&!hasFrame);
+      setCls(ch,'__hc_popup_body',open&&hasFrame);
     }
   }else{
     setCls(el,'__hc_popup',false);
@@ -941,6 +1130,7 @@ for(var i=0;i<divs.length;i++){
     setCls(el,'__hc_backdrop',isOv);
   }
 }
+setCls(document.body,'__hc_has_popup',hasPopup);
 if(!hasPopup){
   for(var i=0;i<divs.length;i++){
     setCls(divs[i],'__hc_backdrop',false);
@@ -949,6 +1139,7 @@ if(!hasPopup){
 })();"##
         .replace("__LITERAL__", &literal)
 }
+
 fn sync_window_theme(handles: &WindowHandles, theme: &str, brand: &str) {
     let tone = bg_color(theme);
     let _ = handles.window.set_background_color(Some(tone));
@@ -957,23 +1148,57 @@ fn sync_window_theme(handles: &WindowHandles, theme: &str, brand: &str) {
     let _ = handles.view.eval(challenge_style_script(theme == "dark"));
 }
 
+fn handles_from_app(app: &AppHandle, key: &str) -> Option<WindowHandles> {
+    Some(WindowHandles {
+        window: app.get_window(&label_for(key))?,
+        bar: app.get_webview(&bar_label_for(key))?,
+        view: app.get_webview(&view_label_for(key))?,
+    })
+}
+
+fn sync_bar_meta(app: &AppHandle, key: &str) {
+    let (pos, total, left) = {
+        let guard = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        let (pos, total) = guard.position(key);
+        let left = guard
+            .deadline_of(key)
+            .map(|dl| dl.saturating_duration_since(Instant::now()).as_secs())
+            .unwrap_or(0);
+        (pos, total, left)
+    };
+    if let Some(bar) = app.get_webview(&bar_label_for(key)) {
+        let _ = bar.eval(bar_meta_script(pos, total, left));
+    }
+}
+
 fn surface_window(app: &AppHandle, key: &str, handles: &WindowHandles) -> (f64, f64) {
-    let slot_idx = push_surfaced(key);
     let (w, h) = (FLOAT_W, FLOAT_H);
     let (theme, brand) = current_theme();
     let handles_main = handles.clone();
     let app_main = app.clone();
+    let key_owned = key.to_string();
     let _ = app.run_on_main_thread(move || {
         sync_window_theme(&handles_main, &theme, &brand);
+        sync_bar_meta(&app_main, &key_owned);
         let _ = handles_main.window.set_size(Size::Logical(LogicalSize::new(w, h)));
         if let Ok(size) = handles_main.window.inner_size() {
             apply_child_bounds(&handles_main.window, &handles_main.bar, &handles_main.view, size);
         }
-        place_window(&app_main, &handles_main.window, w, h, slot_idx);
+        place_window(&app_main, &handles_main.window, w, h);
         let _ = handles_main.window.show();
         let _ = handles_main.window.set_focus();
     });
     (w, h)
+}
+
+fn hide_window_only(app: &AppHandle, key: &str) {
+    if let Some(window) = app.get_window(&label_for(key)) {
+        let _ = window.hide();
+    }
+}
+
+fn hide_window(handles: &WindowHandles) {
+    let _ = handles.window.hide();
 }
 
 fn grow_window(
@@ -990,6 +1215,8 @@ fn grow_window(
     if target_w <= *cur_w + 8.0 && target_h <= *cur_h + 8.0 {
         return;
     }
+    let old_w = *cur_w;
+    let old_h = *cur_h;
     *cur_w = target_w;
     *cur_h = target_h;
     let handles_main = handles.clone();
@@ -1004,6 +1231,8 @@ fn grow_window(
         let scale = handles_main.window.scale_factor().unwrap_or(1.0);
         let win_w = (target_w * scale).round() as i32;
         let win_h = (target_h * scale).round() as i32;
+        let dw = ((target_w - old_w) * scale).round() as i32;
+        let dh = ((target_h - old_h) * scale).round() as i32;
         let monitor = app_main
             .get_window("main")
             .and_then(|m| m.current_monitor().ok().flatten())
@@ -1012,20 +1241,18 @@ fn grow_window(
             let wa = mon.work_area();
             let max_x = (wa.position.x + wa.size.width as i32 - win_w).max(wa.position.x);
             let max_y = (wa.position.y + wa.size.height as i32 - win_h).max(wa.position.y);
-            let cx = pos.x.clamp(wa.position.x, max_x);
-            let cy = pos.y.clamp(wa.position.y, max_y);
+            let cx = (pos.x - dw / 2).clamp(wa.position.x, max_x);
+            let cy = (pos.y - dh / 2).clamp(wa.position.y, max_y);
             if cx != pos.x || cy != pos.y {
                 let _ = handles_main
                     .window
                     .set_position(Position::Physical(PhysicalPosition::new(cx, cy)));
             }
         }
+        let _ = handles_main
+            .view
+            .eval("window.dispatchEvent(new Event('resize'));");
     });
-}
-
-fn hide_window(key: &str, handles: &WindowHandles) {
-    remove_surfaced(key);
-    let _ = handles.window.hide();
 }
 
 impl Driver for WindowDriver {
@@ -1033,17 +1260,25 @@ impl Driver for WindowDriver {
         Some(self.slot.challenged.clone())
     }
 
+    fn challenge_deadline_fn(&self) -> Option<DeadlineProvider> {
+        let slot = self.slot.clone();
+        Some(Arc::new(move || slot.challenge_deadline()))
+    }
+
     fn load(&self, url: &str, deadline: Instant, batch: Option<i64>) -> SourceResult<String> {
         if is_shutting_down() {
             return Err(SourceError::Cancelled);
         }
         self.slot.dismissed.store(false, Ordering::SeqCst);
+        self.slot.set_challenge_deadline(None);
         let target = url
             .parse::<tauri::Url>()
             .map_err(|_| SourceError::Transport(format!("取数地址无法解析：{url}")))?;
+        *self.slot.last_url.lock().unwrap_or_else(|e| e.into_inner()) = Some(target.clone());
         let handles = self.handles()?;
-        if handles.window.is_visible().unwrap_or(false) {
-            hide_window(&self.key, &handles);
+        let forced = self.slot.force_surface.load(Ordering::SeqCst);
+        if !forced && handles.window.is_visible().unwrap_or(false) {
+            hide_window(&handles);
         }
         *self.slot.committed_url.lock().unwrap_or_else(|e| e.into_inner()) = None;
         handles
@@ -1052,54 +1287,143 @@ impl Driver for WindowDriver {
             .map_err(|error| SourceError::Transport(error.to_string()))?;
         let mut active_deadline = deadline;
         let mut _challenge_guard: Option<ChallengeGuard> = None;
-        let mut surfaced = false;
+        let mut in_queue = false;
+        let mut challenge_since: Option<Instant> = None;
+        let mut saw_challenge = false;
         let mut cur_w = FLOAT_W;
         let mut cur_h = FLOAT_H;
+        let mut last_meta_sec: Option<u64> = None;
+
+        if forced {
+            let dl = Instant::now() + CHALLENGE_TIMEOUT;
+            active_deadline = active_deadline.max(dl);
+            self.slot.set_challenge_deadline(Some(dl));
+            _challenge_guard = Some(self.slot.enter_challenge());
+            let prev = {
+                let mut guard = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+                guard.enqueue(&self.key, batch, dl, true).0
+            };
+            if let Some(old) = prev {
+                hide_window_only(&self.app, &old);
+            }
+            let (w, h) = surface_window(&self.app, &self.key, &handles);
+            cur_w = w;
+            cur_h = h;
+            in_queue = true;
+        }
+
         loop {
+            if let Some(slot_dl) = self.slot.challenge_deadline() {
+                active_deadline = active_deadline.max(slot_dl);
+            }
             if is_shutting_down() || self.slot.dismissed.load(Ordering::SeqCst) {
-                reset(&self.key, &handles);
+                let next = finish_queue_item(&self.app, &self.key, &self.slot);
+                reset(&handles);
                 self.set_origin(None);
+                if let Some(next_key) = next {
+                    open_with_app(&self.app, &next_key);
+                }
                 return Err(SourceError::Cancelled);
             }
             if let Some(token) = batch {
                 if !batch_alive(token) {
-                    reset(&self.key, &handles);
+                    let next = finish_queue_item(&self.app, &self.key, &self.slot);
+                    if in_queue {
+                        emit_challenge(batch, &self.key, "dismissed", 0);
+                    }
+                    reset(&handles);
                     self.set_origin(None);
+                    if let Some(next_key) = next {
+                        open_with_app(&self.app, &next_key);
+                    }
                     return Err(SourceError::Cancelled);
                 }
             }
             let left = active_deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                reset(&self.key, &handles);
+                let was_opened = QUEUE
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_opened(&self.key);
+                let next = finish_queue_item(&self.app, &self.key, &self.slot);
+                if in_queue {
+                    emit_challenge(batch, &self.key, "dismissed", 0);
+                }
+                reset(&handles);
                 self.set_origin(None);
-                return Err(SourceError::Timeout);
+                if let Some(next_key) = next {
+                    open_with_app(&self.app, &next_key);
+                }
+                return if in_queue && !was_opened {
+                    Err(SourceError::Cancelled)
+                } else {
+                    Err(SourceError::Timeout)
+                };
             }
-            let step = if surfaced {
+            let step = if in_queue || challenge_since.is_some() {
                 CHALLENGE_POLL_INTERVAL
             } else {
                 POLL_INTERVAL
             };
             thread::sleep(left.min(step));
+            if let Some(slot_dl) = self.slot.challenge_deadline() {
+                active_deadline = active_deadline.max(slot_dl);
+            }
             if is_shutting_down() || self.slot.dismissed.load(Ordering::SeqCst) {
-                reset(&self.key, &handles);
+                let next = finish_queue_item(&self.app, &self.key, &self.slot);
+                reset(&handles);
                 self.set_origin(None);
+                if let Some(next_key) = next {
+                    open_with_app(&self.app, &next_key);
+                }
                 return Err(SourceError::Cancelled);
             }
             if self.app.get_window(&self.label).is_none()
                 || self.app.get_webview(&view_label_for(&self.key)).is_none()
             {
+                self.slot.set_challenge_deadline(None);
                 self.clear_window();
                 return Err(SourceError::Cancelled);
             }
-            if Instant::now() >= active_deadline {
-                reset(&self.key, &handles);
+            let left = active_deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                let was_opened = QUEUE
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_opened(&self.key);
+                let next = finish_queue_item(&self.app, &self.key, &self.slot);
+                if in_queue {
+                    emit_challenge(batch, &self.key, "dismissed", 0);
+                }
+                reset(&handles);
                 self.set_origin(None);
-                return Err(SourceError::Timeout);
+                if let Some(next_key) = next {
+                    open_with_app(&self.app, &next_key);
+                }
+                return if in_queue && !was_opened {
+                    Err(SourceError::Cancelled)
+                } else {
+                    Err(SourceError::Timeout)
+                };
+            }
+            let is_visible = QUEUE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .visible_key()
+                .as_deref()
+                == Some(self.key.as_str());
+            if is_visible {
+                let sec = left.as_secs();
+                if last_meta_sec != Some(sec) {
+                    last_meta_sec = Some(sec);
+                    sync_bar_meta(&self.app, &self.key);
+                }
             }
             let status: PageStatus = match eval_json(&handles.view, STATUS_SCRIPT) {
                 Ok(status) => status,
                 Err(SourceError::Shape(_)) | Err(SourceError::Timeout) => continue,
                 Err(other) => {
+                    self.slot.set_challenge_deadline(None);
                     self.clear_window();
                     return Err(other);
                 }
@@ -1111,7 +1435,7 @@ impl Driver for WindowDriver {
                     .and_then(origin_of_url);
                 (url.as_ref().is_some_and(|url| url.scheme() != "about"), origin)
             };
-            let error = if status.ready && status.href.starts_with("chrome-error://") && (surfaced || committed) {
+            let error = if status.ready && status.href.starts_with("chrome-error://") && (is_visible || committed) {
                 let detail = if status.err.is_empty() {
                     "页面加载失败".to_string()
                 } else {
@@ -1124,42 +1448,80 @@ impl Driver for WindowDriver {
                 None
             };
             if let Some(error) = error {
-                if !surfaced {
-                    reset(&self.key, &handles);
+                let next = finish_queue_item(&self.app, &self.key, &self.slot);
+                if in_queue {
+                    emit_challenge(batch, &self.key, "dismissed", 0);
+                }
+                if !is_visible {
+                    reset(&handles);
+                } else {
+                    hide_window(&handles);
                 }
                 self.set_origin(None);
+                if let Some(next_key) = next {
+                    open_with_app(&self.app, &next_key);
+                }
                 return Err(error);
             }
             let Some(origin) = origin else {
                 continue;
             };
             if status.ready && !status.challenge {
-                if surfaced {
-                    hide_window(&self.key, &handles);
+                let next = if in_queue {
+                    finish_queue_item(&self.app, &self.key, &self.slot)
+                } else {
+                    self.slot.set_challenge_deadline(None);
+                    None
+                };
+                if is_visible || handles.window.is_visible().unwrap_or(false) {
+                    hide_window(&handles);
                 }
                 let content: PageContent = eval_json(&handles.view, CONTENT_SCRIPT)?;
                 if content.html.is_empty() {
                     return Err(SourceError::Shape("取数窗口返回空页面".to_string()));
                 }
-                if surfaced {
-                    invoke_hook(&CHALLENGE_DONE_HOOK);
+                if in_queue && (saw_challenge || !forced) {
+                    emit_challenge(batch, &self.key, "passed", 0);
+                }
+                if let Some(next_key) = next {
+                    open_with_app(&self.app, &next_key);
                 }
                 self.set_origin(Some(origin));
                 return Ok(content.html);
             }
             if status.challenge {
+                saw_challenge = true;
                 let (theme, _) = current_theme();
-                if !surfaced {
-                    let (w, h) = surface_window(&self.app, &self.key, &handles);
-                    cur_w = w;
-                    cur_h = h;
-                    surfaced = true;
-                    _challenge_guard = Some(self.slot.enter_challenge());
-                    active_deadline = active_deadline.max(Instant::now() + CHALLENGE_TIMEOUT);
-                    if let Some(hook) = CHALLENGE_HOOK.get() {
-                        hook(batch);
+                if !in_queue {
+                    let first_seen = *challenge_since.get_or_insert_with(Instant::now);
+                    let grace_dl = first_seen + CHALLENGE_GRACE + Duration::from_secs(2);
+                    active_deadline = active_deadline.max(grace_dl);
+                    self.slot.set_challenge_deadline(Some(active_deadline));
+                    if first_seen.elapsed() >= CHALLENGE_GRACE {
+                        let idle_dl = Instant::now() + CHALLENGE_IDLE_TIMEOUT;
+                        active_deadline = active_deadline.max(idle_dl);
+                        self.slot.set_challenge_deadline(Some(idle_dl));
+                        _challenge_guard = Some(self.slot.enter_challenge());
+                        QUEUE
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .enqueue(&self.key, batch, idle_dl, false);
+                        in_queue = true;
+                        let visible_other = QUEUE
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .visible_key();
+                        if let Some(vis) = visible_other {
+                            sync_bar_meta(&self.app, &vis);
+                        }
+                        emit_challenge(
+                            batch,
+                            &self.key,
+                            "pending",
+                            CHALLENGE_IDLE_TIMEOUT.as_millis() as u64,
+                        );
                     }
-                } else {
+                } else if is_visible {
                     let _ = handles.view.eval(challenge_style_script(theme == "dark"));
                     grow_window(
                         &self.app,
@@ -1324,9 +1686,23 @@ fn in_page_fetch(
     }
 }
 
-fn reset(key: &str, handles: &WindowHandles) {
-    hide_window(key, handles);
+fn reset(handles: &WindowHandles) {
+    hide_window(handles);
     let _ = handles.view.navigate(blank_url());
+}
+
+fn finish_queue_item(app: &AppHandle, key: &str, slot: &SlotState) -> Option<String> {
+    slot.set_challenge_deadline(None);
+    let (next, vis_other) = {
+        let mut guard = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        let (_, next, _) = guard.remove(key);
+        let vis_other = guard.visible_key();
+        (next, vis_other)
+    };
+    if let Some(vis) = vis_other {
+        sync_bar_meta(app, &vis);
+    }
+    next
 }
 
 fn blank_url() -> tauri::Url {
@@ -1467,17 +1843,89 @@ pub fn shared(key: &str) -> Option<Arc<WebFetch>> {
     CHANNELS.get()?.get(key).cloned()
 }
 
+fn open_with_app(app: &AppHandle, key: &str) -> bool {
+    if key.is_empty() {
+        return false;
+    }
+    let Some(handles) = handles_from_app(app, key) else {
+        return false;
+    };
+    let dl = Instant::now() + CHALLENGE_TIMEOUT;
+    let opened = QUEUE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .open(key, dl);
+    let Some((prev, token, effective_dl)) = opened else {
+        return false;
+    };
+    slot_for(key).set_challenge_deadline(Some(effective_dl));
+    if let Some(old) = prev {
+        hide_window_only(app, &old);
+    }
+    let _ = surface_window(app, key, &handles);
+    let wait_ms = effective_dl
+        .saturating_duration_since(Instant::now())
+        .as_millis() as u64;
+    emit_challenge(token, key, "open", wait_ms);
+    true
+}
+
+pub fn open(key: &str) -> bool {
+    let Some(app) = APP_HANDLE.get() else {
+        return false;
+    };
+    open_with_app(app, key)
+}
+
+pub fn reload(key: &str) -> bool {
+    if key.is_empty() {
+        return false;
+    }
+    let Some(app) = APP_HANDLE.get() else {
+        return false;
+    };
+    let slot = slot_for(key);
+    let target = slot
+        .last_url
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let Some(url) = target else {
+        return false;
+    };
+    *slot.committed_url.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let Some(view) = app.get_webview(&view_label_for(key)) else {
+        return false;
+    };
+    view.navigate(url).is_ok()
+}
+
 fn dismiss_with_app(app: &AppHandle, key: &str) -> bool {
     if key.is_empty() {
         return false;
     }
-    slot_for(key).dismissed.store(true, Ordering::SeqCst);
-    remove_surfaced(key);
+    let slot = slot_for(key);
+    slot.dismissed.store(true, Ordering::SeqCst);
+    slot.set_challenge_deadline(None);
+    let (next, removed, vis_other) = {
+        let mut guard = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        let (_, next, removed) = guard.remove(key);
+        let vis_other = guard.visible_key();
+        (next, removed, vis_other)
+    };
     if let Some(window) = app.get_window(&label_for(key)) {
         let _ = window.hide();
     }
     if let Some(view) = app.get_webview(&view_label_for(key)) {
         let _ = view.navigate(blank_url());
+    }
+    if let Some(item) = removed {
+        emit_challenge(item.token, key, "dismissed", 0);
+    }
+    if let Some(next_key) = next {
+        open_with_app(app, &next_key);
+    } else if let Some(vis) = vis_other {
+        sync_bar_meta(app, &vis);
     }
     true
 }
@@ -1489,33 +1937,86 @@ pub fn dismiss(key: &str) -> bool {
     dismiss_with_app(app, key)
 }
 
+pub fn verify_url(key: &str, base: &str) -> Option<String> {
+    let root = base.trim().trim_end_matches('/');
+    match key {
+        "bt4g" => Some(format!("{root}/search?q=ubuntu&orderby=seeders&p=1")),
+        "btdig" => Some(format!("{root}/search?q=ubuntu")),
+        _ => None,
+    }
+}
+
+pub fn verify_source(key: &str, base: &str) -> serde_json::Value {
+    let label = display_label(key);
+    let Some(url) = verify_url(key, base) else {
+        return serde_json::json!({
+            "ok": false,
+            "cancelled": false,
+            "message": format!("{label} 无需前置验证")
+        });
+    };
+    let Some(fetch) = shared(key) else {
+        return serde_json::json!({
+            "ok": false,
+            "cancelled": false,
+            "message": "取数通道尚未就绪"
+        });
+    };
+    let slot = slot_for(key);
+    if slot.verifying.swap(true, Ordering::SeqCst) {
+        let _ = open(key);
+        return serde_json::json!({
+            "ok": true,
+            "cancelled": false,
+            "message": format!("{label} 验证窗口已打开")
+        });
+    }
+    slot.force_surface.store(true, Ordering::SeqCst);
+    let _guard = VerifyGuard { slot };
+    match fetch.fetch(Req::get(&url).timeout(CHALLENGE_TIMEOUT.as_secs())) {
+        Ok(_) => serde_json::json!({
+            "ok": true,
+            "cancelled": false,
+            "message": format!("{label} 验证通过")
+        }),
+        Err(SourceError::Cancelled) => serde_json::json!({
+            "ok": false,
+            "cancelled": true,
+            "message": format!("{label} 验证已取消")
+        }),
+        Err(error) => {
+            let raw = error.search_text();
+            let (outcome, code) = crate::outcome::classify(false, 0, &raw, 0);
+            let reason = crate::outcome::outcome_text(outcome, code);
+            serde_json::json!({
+                "ok": false,
+                "cancelled": false,
+                "message": format!("{label} 验证失败：{reason}")
+            })
+        }
+    }
+}
+
 pub fn refresh_theme() {
     let Some(app) = APP_HANDLE.get() else {
         return;
     };
-    let keys: Vec<String> = SURFACED
+    let vis = QUEUE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    if keys.is_empty() {
+        .visible_key();
+    let Some(key) = vis else {
         return;
-    }
+    };
     let (theme, brand) = current_theme();
-    for key in keys {
-        if let (Some(window), Some(bar), Some(view)) = (
-            app.get_window(&label_for(&key)),
-            app.get_webview(&bar_label_for(&key)),
-            app.get_webview(&view_label_for(&key)),
-        ) {
-            let handles = WindowHandles { window, bar, view };
-            sync_window_theme(&handles, &theme, &brand);
-        }
+    if let Some(handles) = handles_from_app(app, &key) {
+        sync_window_theme(&handles, &theme, &brand);
     }
 }
 
 pub fn shutdown() {
     SHUTTING_DOWN.store(true, Ordering::SeqCst);
-    SURFACED.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    QUEUE.lock().unwrap_or_else(|e| e.into_inner()).clear();
     if let Some(channels) = CHANNELS.get() {
         for fetch in channels.values() {
             fetch.close();

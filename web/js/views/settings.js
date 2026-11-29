@@ -14,6 +14,12 @@
   var THEME_OPTS = [{key:"light", label:"浅色"}, {key:"dark", label:"深色"}];
   var FONT_OPTS = [{key:"14", label:"小"}, {key:"18", label:"标准"}, {key:"22", label:"大"}];
   var DENSITY_OPTS = [{key:"compact", label:"紧凑"}, {key:"comfort", label:"舒适"}];
+  var COPIED_MARK_OPTS = [
+    {key:"dim", label:"柔灰"},
+    {key:"check", label:"序号改 ✓"},
+    {key:"pill", label:"尾部标签"}
+  ];
+  var CHK_SVG = '<svg viewBox="0 0 12 12" fill="none"><path d="M2.2 6.2L4.9 8.9L9.8 3.3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   var PROG_OPTS = [
     {key:"segment", label:"分段"},
     {key:"flow", label:"连续"}
@@ -74,6 +80,7 @@
   var themeKey = "light";
   var fontKey = "18";
   var densityKey = localStorage.getItem("hc_row_density") || "compact";
+  var copiedMarks = HC.readCopiedMarks ? HC.readCopiedMarks() : {dim:true, check:true, pill:true};
   var autoFilesOn = true;
   var progStyleKey = "segment";
   var brandKey = "";
@@ -217,6 +224,25 @@
       '<div class="foldbody" id="foldbody_' + key + '" hidden>' + body + '</div>';
   }
 
+  function copiedMarksHtml(marks){
+    return COPIED_MARK_OPTS.map(function(o){
+      var on = marks[o.key] !== false;
+      return '<button type="button" class="chkopt' + (on ? " on" : "") + '" data-cm="' + o.key +
+        '" role="checkbox" aria-checked="' + (on ? "true" : "false") + '">' +
+        '<span class="chkbox" aria-hidden="true">' + CHK_SVG + '</span>' +
+        '<span>' + esc(o.label) + '</span></button>';
+    }).join("");
+  }
+
+  function syncCopiedMarks(box, marks){
+    if (!box) return;
+    [].slice.call(box.querySelectorAll("[data-cm]")).forEach(function(b){
+      var on = marks[b.dataset.cm] !== false;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-checked", String(on));
+    });
+  }
+
   function personalizePane(){
     return paneHtml("personalize", "个性化",
       sectHtml("界面", true) +
@@ -232,6 +258,9 @@
         '<div class="seg" id="s_density" role="group" aria-labelledby="lb_density">' +
         segHtml(DENSITY_OPTS, densityKey, "density") + '</div>') +
       rowHtml(lblText("s_selbar", "悬浮底栏"), swHtml("s_selbar")) +
+      rowHtml(lblGroup("copied_marks", "已复制标记"),
+        '<div class="chkgroup" id="s_copied_marks" role="group" aria-labelledby="lb_copied_marks">' +
+        copiedMarksHtml(copiedMarks) + '</div>') +
       sectHtml("音效") +
       rowHtml(lblText("s_sound", "音效反馈"), swHtml("s_sound")) +
       rowHtml(lblText("sldVolume", "总音量"),
@@ -274,7 +303,7 @@
     {name:"展开折叠", keys:'<kbd class="kbd">Enter</kbd>'},
     {name:"全选条目", keys:'<kbd class="kbd">Ctrl</kbd><span class="kbd-sep">+</span><kbd class="kbd">A</kbd>'},
     {name:"清除选择", keys:'<kbd class="kbd">Esc</kbd>'},
-    {name:"复制磁力", keys:'<kbd class="kbd">双击条目</kbd>'}
+    {name:"选字复制标题", keys:'<kbd class="kbd">双击条目</kbd>'}
   ];
 
   function aboutPane(){
@@ -542,6 +571,7 @@
   function mount(mountEl){
     activePane = HC.settingsDefaultPane || "personalize";
     HC.settingsDefaultPane = null;
+    copiedMarks = HC.readCopiedMarks ? HC.readCopiedMarks() : {dim:true, check:true, pill:true};
     root = document.createElement("div");
     root.className = "app settings";
     root.innerHTML =
@@ -607,6 +637,9 @@
       setSw("#s_selbar", selbarOn);
       densityKey = localStorage.getItem("hc_row_density") || "compact";
       syncSeg(root.querySelector("#s_density"), "density", densityKey);
+      copiedMarks = HC.readCopiedMarks ? HC.readCopiedMarks() : {dim:true, check:true, pill:true};
+      syncCopiedMarks(root.querySelector("#s_copied_marks"), copiedMarks);
+      if (HC.applyCopiedMarks) HC.applyCopiedMarks(copiedMarks);
       progStyleKey = settings.progress_style === "flow" ? "flow" : "segment";
       paintProg(progStyleKey);
 
@@ -765,6 +798,23 @@
       document.body.classList.toggle("density-comfort", densityKey === "comfort");
     });
 
+    root.querySelector("#s_copied_marks").addEventListener("click", function(e){
+      var b = e.target.closest("[data-cm]");
+      if (!b) return;
+      var k = b.dataset.cm;
+      copiedMarks[k] = !(copiedMarks[k] !== false);
+      syncCopiedMarks(this, copiedMarks);
+      if (HC.setCopiedMarks) HC.setCopiedMarks(copiedMarks);
+    });
+    if (mount._unsubCopied) mount._unsubCopied();
+    if (HC.copied && HC.copied.subscribe){
+      mount._unsubCopied = HC.copied.subscribe(function(){
+        if (!root || !root.isConnected) return;
+        copiedMarks = HC.readCopiedMarks ? HC.readCopiedMarks() : copiedMarks;
+        syncCopiedMarks(root.querySelector("#s_copied_marks"), copiedMarks);
+      });
+    }
+
     root.querySelector("#s_selbar").onclick = function(){
       selbarOn = !selbarOn;
       setSw("#s_selbar", selbarOn);
@@ -841,8 +891,10 @@
           HC.settings = Object.assign({}, res[0] || {});
           try{ localStorage.removeItem("hc_row_density"); }catch(e){}
           densityKey = "compact";
+          copiedMarks = {dim:true, check:true, pill:true};
           document.documentElement.classList.remove("density-comfort");
           document.body.classList.remove("density-comfort");
+          if (HC.setCopiedMarks) HC.setCopiedMarks(copiedMarks);
           fill(res[0] || {}, res[1] || []);
           if (HC.sfx && HC.sfx.play) HC.sfx.play("done");
           HC.motion.toast("已恢复默认设置", "ok");

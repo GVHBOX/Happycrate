@@ -105,6 +105,191 @@ html.dark,html.dark body{background:#131419;color:#E7E9F2}
     if (n >= 12 && n <= 24) document.documentElement.style.setProperty("--fr", String(n / 13));
   }
   HC.applyFont = applyFont;
+
+  var COPIED_MARKS_KEY = "hc_copied_marks";
+  var COPIED_HASHES_KEY = "hc_copied_hashes";
+  var COPIED_MAX = 1000;
+
+  (function(){
+    var marks = {dim: true, check: true, pill: true};
+    var hasLocalMarks = false;
+    var list = [];
+    var set = {};
+    var subs = [];
+
+    try{
+      var rawMarks = localStorage.getItem(COPIED_MARKS_KEY);
+      if (rawMarks){
+        var parsedMarks = JSON.parse(rawMarks);
+        if (parsedMarks && typeof parsedMarks === "object"){
+          marks.dim = parsedMarks.dim !== false;
+          marks.check = parsedMarks.check !== false;
+          marks.pill = parsedMarks.pill !== false;
+          hasLocalMarks = true;
+        }
+      }
+    }catch(e){}
+
+    try{
+      var saved = JSON.parse(localStorage.getItem(COPIED_HASHES_KEY) || "[]");
+      if (Array.isArray(saved)){
+        saved.forEach(function(k){
+          if (typeof k === "string" && k && !set[k]){
+            set[k] = true;
+            list.push(k);
+          }
+        });
+      }
+    }catch(e){}
+
+    function applyClasses(m){
+      var rootEl = document.documentElement;
+      var bodyEl = document.body;
+      [["cp-dim", m.dim !== false], ["cp-check", m.check !== false], ["cp-pill", m.pill !== false]].forEach(function(p){
+        rootEl.classList.toggle(p[0], p[1]);
+        if (bodyEl) bodyEl.classList.toggle(p[0], p[1]);
+      });
+    }
+
+    function mirrorLocal(){
+      try{ localStorage.setItem(COPIED_MARKS_KEY, JSON.stringify(marks)); }catch(e){}
+      try{ localStorage.setItem(COPIED_HASHES_KEY, JSON.stringify(list)); }catch(e){}
+    }
+
+    function notify(){
+      subs.slice().forEach(function(fn){
+        try{ fn(); }catch(e){}
+      });
+    }
+
+    function persistFile(){
+      mirrorLocal();
+      if (HC.api && typeof HC.api.saveCopiedState === "function" && HC.api.isLive()){
+        HC.api.saveCopiedState(marks, list).catch(function(){});
+      }
+    }
+
+    function keyOf(it){
+      if (!it) return "";
+      if (typeof it === "string") return it.toLowerCase();
+      var h = String(it.hash || "").toLowerCase();
+      if (h && h.indexOf("nohash-") !== 0) return h;
+      return String(it.magnet || "").toLowerCase();
+    }
+
+    function readCopiedMarks(){
+      return {dim: marks.dim !== false, check: marks.check !== false, pill: marks.pill !== false};
+    }
+
+    function applyCopiedMarks(next){
+      if (next && typeof next === "object"){
+        marks = {dim: next.dim !== false, check: next.check !== false, pill: next.pill !== false};
+      }
+      applyClasses(marks);
+      return readCopiedMarks();
+    }
+
+    function setCopiedMarks(next){
+      applyCopiedMarks(next);
+      persistFile();
+      notify();
+      return readCopiedMarks();
+    }
+
+    applyClasses(marks);
+    HC.readCopiedMarks = readCopiedMarks;
+    HC.applyCopiedMarks = applyCopiedMarks;
+    HC.setCopiedMarks = setCopiedMarks;
+
+    HC.copied = {
+      keyOf: keyOf,
+      has: function(it){
+        var k = keyOf(it);
+        return !!(k && set[k]);
+      },
+      mark: function(items){
+        var changed = false;
+        (items || []).forEach(function(it){
+          var k = keyOf(it);
+          if (!k) return;
+          if (set[k]){
+            var at = list.indexOf(k);
+            if (at >= 0) list.splice(at, 1);
+          } else {
+            set[k] = true;
+          }
+          list.push(k);
+          changed = true;
+        });
+        if (list.length > COPIED_MAX){
+          var dropped = list.splice(0, list.length - COPIED_MAX);
+          dropped.forEach(function(k){ delete set[k]; });
+        }
+        if (changed){
+          persistFile();
+          notify();
+        }
+      },
+      unmark: function(items){
+        var changed = false;
+        (items || []).forEach(function(it){
+          var k = keyOf(it);
+          if (!k || !set[k]) return;
+          delete set[k];
+          var at = list.indexOf(k);
+          if (at >= 0) list.splice(at, 1);
+          changed = true;
+        });
+        if (changed){
+          persistFile();
+          notify();
+        }
+      },
+      clear: function(){
+        list = [];
+        set = {};
+        persistFile();
+        notify();
+      },
+      subscribe: function(fn){
+        if (typeof fn !== "function") return function(){};
+        subs.push(fn);
+        return function(){
+          var idx = subs.indexOf(fn);
+          if (idx >= 0) subs.splice(idx, 1);
+        };
+      }
+    };
+
+    function syncFromDisk(){
+      if (!HC.api || typeof HC.api.getCopiedState !== "function" || !HC.api.isLive()) return;
+      HC.api.getCopiedState().then(function(res){
+        if (!res) return;
+        if (res.exists){
+          marks = {
+            dim: !res.marks || res.marks.dim !== false,
+            check: !res.marks || res.marks.check !== false,
+            pill: !res.marks || res.marks.pill !== false
+          };
+          list = [];
+          set = {};
+          (res.items || []).forEach(function(k){
+            if (typeof k === "string" && k && !set[k]){
+              set[k] = true;
+              list.push(k);
+            }
+          });
+          applyClasses(marks);
+          mirrorLocal();
+          notify();
+        } else if (list.length || hasLocalMarks){
+          persistFile();
+        }
+      }).catch(function(){});
+    }
+
+    HC.api.onLive(syncFromDisk);
+  })();
   var snapRaf1 = 0;
   var snapRaf2 = 0;
   HC.applyTheme = function(t){

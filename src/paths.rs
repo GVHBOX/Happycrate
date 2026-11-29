@@ -155,6 +155,10 @@ pub fn health_path() -> PathBuf {
     data_file("health.json")
 }
 
+pub fn copied_path() -> PathBuf {
+    data_file("copied.json")
+}
+
 pub fn logs_dir() -> PathBuf {
     match std::env::var_os(ENV_LOG_DIR) {
         Some(value) if !value.is_empty() => PathBuf::from(value),

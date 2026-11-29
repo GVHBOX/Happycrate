@@ -1,7 +1,7 @@
 (function(){
   var HC = window.HC || (window.HC = {});
   var esc = HC.esc;
-  var DONE_STATE = {ok:1, err:1, empty:1, cancel:1, warn:1};
+  var DONE_STATE = {ok:1, err:1, empty:1, cancel:1, warn:1, skip:1};
   var SOURCE_BASE_TYPICAL = {
     apibay: 2000, nyaa: 4000, sukebei: 6000, dmhy: 7000, mikan: 10000,
     bitsearch: 14000, xccl263: 14000, javbus: 16000, javdb: 18000,
@@ -35,6 +35,7 @@
         if (!ss.count) return esc(ss.err || "提示");
         return "<b>" + esc(ss.count) + "</b> 条" + (ss.err ? " · " + esc(ss.err) : "");
       }
+      if (ss.state === "skip") return "已跳过";
       if (ss.state === "cancel") return "已取消";
       return ss.startedAt ? "进行中" : "排队";
     }
@@ -42,6 +43,14 @@
     function secs(ms){
       if (!ms || ms < 0) return "";
       return (ms / 1000).toFixed(1) + "s";
+    }
+
+    function challengeLabel(key, ss){
+      var name = st.names[key] || key;
+      var left = ss.deadlineAt ? Math.max(0, Math.ceil((ss.deadlineAt - performance.now()) / 1000)) : 0;
+      var time = left > 0 ? ' <span class="ela">' + left + "s</span>" : "";
+      return esc(name) + ' · 待验证' + time +
+        '<span class="stile-x" data-skip="' + esc(key) + '" title="跳过">×</span>';
     }
 
     function runningLabel(ss){
@@ -97,13 +106,15 @@
         seen[k] = 1;
 
         var el = tileFor(k);
+        var isChal = ss.state === "challenge";
         var busy = ss.state === "pending" && !!ss.startedAt;
-        var cls = busy ? "running" : (settled ? ss.state + " settled" : ss.state);
+        var cls = isChal ? ("challenge" + (ss.opened ? " opened" : ""))
+          : (busy ? "running" : (settled ? ss.state + " settled" : ss.state));
         if (settled){
           if (ss.count > 0) cls += " has-items";
           else cls += " zero-items";
         }
-        if (st.filterSource){
+        if (st.filterSource && !isChal){
           if (k === st.filterSource) cls += " filter-active";
           else cls += " filter-dim";
         }
@@ -113,9 +124,11 @@
         el.dataset.st = cls;
         el.dataset.ss = ss.state;
         var name = st.names[k] || k;
-        var text = busy
-          ? runningLabel({name:name, startedAt:ss.startedAt, typical:ss.typical})
-          : esc(name) + " · " + (ss.count > 0 ? "<b>" + stripLabel(ss) + "</b>" : stripLabel(ss));
+        var text = isChal
+          ? challengeLabel(k, ss)
+          : (busy
+            ? runningLabel({name:name, startedAt:ss.startedAt, typical:ss.typical})
+            : esc(name) + " · " + (ss.count > 0 ? "<b>" + stripLabel(ss) + "</b>" : stripLabel(ss)));
         var title = el.querySelector(".stitle");
         if (title && title.innerHTML !== text) title.innerHTML = text;
         var fill = el.querySelector(".track .fill");
@@ -246,6 +259,13 @@
     function paintRunning(){
       if (!stripEl) return;
       var now = performance.now();
+      [].slice.call(stripEl.querySelectorAll(".stile.challenge")).forEach(function(el){
+        var ss = st.strip[el.dataset.key];
+        if (!ss || ss.state !== "challenge") return;
+        var title = el.querySelector(".stitle");
+        var text = challengeLabel(el.dataset.key, ss);
+        if (title && title.innerHTML !== text) title.innerHTML = text;
+      });
       [].slice.call(stripEl.querySelectorAll(".stile.running")).forEach(function(el){
         var ss = st.strip[el.dataset.key];
         if (!ss || ss.state !== "pending" || !ss.startedAt) return;
@@ -353,6 +373,40 @@
       setProgress();
     }
 
+    function onChallenge(d){
+      if (!d || !d.key) return;
+      var k = d.key;
+      var prev = st.strip[k] || {};
+      var seg = progEl && progEl.querySelector('.pseg[data-key="' + k + '"]');
+      if (d.state === "pending" || d.state === "open"){
+        var waitMs = Number(d.wait_ms) || (d.state === "open" ? 120000 : 60000);
+        st.strip[k] = {
+          state: "challenge",
+          startedAt: prev.startedAt || st.t0 || performance.now(),
+          typical: prev.typical || sourceHist[k] || SOURCE_BASE_TYPICAL[k] || 10000,
+          deadlineAt: performance.now() + waitMs,
+          opened: d.state === "open" || !!prev.opened
+        };
+        if (progEl) progEl.classList.remove("wait");
+        if (seg && !seg.classList.contains("on") && !seg.classList.contains("err")){
+          seg.className = "pseg challenge";
+        }
+        paintStrip();
+      } else if (d.state === "passed"){
+        if (prev.state === "challenge"){
+          st.strip[k] = {
+            state: "pending",
+            startedAt: performance.now(),
+            typical: prev.typical || sourceHist[k] || SOURCE_BASE_TYPICAL[k] || 10000
+          };
+          if (seg && seg.classList.contains("challenge")){
+            seg.className = "pseg running";
+          }
+          paintStrip();
+        }
+      }
+    }
+
     function restore(){
       if (!progEl) return;
       if (st.busy){
@@ -361,7 +415,9 @@
           if (!ss) return;
           if (ss.state === "err"){
             seg.className = "pseg err";
-          } else if (ss.state && ss.state !== "pending" && ss.state !== "cancel"){
+          } else if (ss.state === "challenge"){
+            seg.className = "pseg challenge";
+          } else if (ss.state && ss.state !== "pending" && ss.state !== "cancel" && ss.state !== "skip"){
             seg.className = "pseg on";
           } else if (ss.state === "pending" && ss.startedAt){
             seg.classList.add("running");
@@ -374,7 +430,7 @@
           if (!ss) return;
           if (ss.state === "err"){
             seg.className = "pseg err";
-          } else if (ss.state && ss.state !== "pending" && ss.state !== "cancel"){
+          } else if (ss.state && ss.state !== "pending" && ss.state !== "cancel" && ss.state !== "skip"){
             seg.className = "pseg on";
           }
         });
@@ -400,6 +456,7 @@
       stop: stop,
       onSourceStart: onSourceStart,
       onSourceFinish: onSourceFinish,
+      onChallenge: onChallenge,
       restore: restore
     };
   };
